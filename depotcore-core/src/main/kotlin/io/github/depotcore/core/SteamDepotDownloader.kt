@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -108,6 +109,8 @@ class SteamDepotDownloader(
         @Volatile private var sinkGone = false
 
         @Volatile private var terminal = false
+
+        private val downloadEnded = AtomicBoolean(false)
 
         private val bytesDoneCounter = AtomicLong(0L)
         private val downloadedBytesCounter = AtomicLong(0L)
@@ -389,6 +392,12 @@ class SteamDepotDownloader(
                     ),
                 )
             } finally {
+                endDownloadOnce()
+            }
+        }
+
+        private fun endDownloadOnce() {
+            if (downloadEnded.compareAndSet(false, true)) {
                 depotSource.endDownload()
             }
         }
@@ -739,6 +748,7 @@ class SteamDepotDownloader(
                 status = DepotDownloadStatus.DONE
                 listener
             }
+            endDownloadOnce()
             l.onComplete(
                 DepotDownloadResult(
                     appId = game.appId,
@@ -758,6 +768,7 @@ class SteamDepotDownloader(
                 listener
             }
             checkpointStore.clearChunkState(taskId)
+            endDownloadOnce()
             l.onCancelled()
         }
 
@@ -768,6 +779,7 @@ class SteamDepotDownloader(
                 status = DepotDownloadStatus.FAILED
                 listener
             }
+            endDownloadOnce()
             l.onFailed(err)
         }
 
