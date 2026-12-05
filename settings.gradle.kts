@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "depotcore"
-include(":steam-sdk", ":app")
+include(":depotcore-core", ":steam-sdk", ":app")
