@@ -1,10 +1,19 @@
+import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
+import com.vanniktech.maven.publish.JavadocJar
+import com.vanniktech.maven.publish.SourcesJar
+
 plugins {
     id("com.android.library")
-    id("maven-publish")
+    id("com.vanniktech.maven.publish")
 }
 
-group = System.getenv("GROUP")?.takeIf { it.isNotBlank() } ?: "io.github.depotcore"
-version = System.getenv("VERSION")?.takeIf { it.isNotBlank() } ?: "0.2.0"
+val publishGroup = System.getenv("GROUP")?.takeIf { it.isNotBlank() } ?: "io.github.depotcore"
+val publishVersion = providers.gradleProperty("depotcore.publishVersion").orNull?.takeIf { it.isNotBlank() }
+    ?: System.getenv("VERSION")?.takeIf { it.isNotBlank() }
+    ?: "0.2.0"
+
+group = publishGroup
+version = publishVersion
 
 android {
     namespace = "io.github.depotcore.steam"
@@ -18,12 +27,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    publishing {
-        singleVariant("release") {
-            withSourcesJar()
-        }
     }
 
     testOptions {
@@ -58,15 +61,41 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 
-afterEvaluate {
-    publishing {
-        publications {
-            create<MavenPublication>("release") {
-                from(components["release"])
-                groupId = project.group.toString()
-                artifactId = "depotcore-steam"
-                version = project.version.toString()
+mavenPublishing {
+    configure(
+        AndroidSingleVariantLibrary(
+            variant = "release",
+            sourcesJar = SourcesJar.Sources(),
+            javadocJar = JavadocJar.Empty(),
+        ),
+    )
+    coordinates(publishGroup, "depotcore-steam", publishVersion)
+    pom {
+        name.set("DepotCore Steam")
+        description.set("Steam CM, PICS catalog, authentication, and CDN depot source layer built on :depotcore-core.")
+        url.set("https://github.com/depotcore/depotcore")
+        licenses {
+            license {
+                name.set("MIT")
+                url.set("https://opensource.org/licenses/MIT")
+                distribution.set("repo")
             }
         }
+        developers {
+            developer {
+                id.set("SuperRailgun")
+                name.set("SuperRailgun")
+                url.set("https://github.com/depotcore")
+            }
+        }
+        scm {
+            url.set("https://github.com/depotcore/depotcore")
+            connection.set("scm:git:https://github.com/depotcore/depotcore.git")
+            developerConnection.set("scm:git:ssh://git@github.com/depotcore/depotcore.git")
+        }
+    }
+    publishToMavenCentral(automaticRelease = true)
+    if (providers.gradleProperty("signingInMemoryKey").isPresent) {
+        signAllPublications()
     }
 }

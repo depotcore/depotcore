@@ -1,0 +1,54 @@
+name: Publish Maven Central
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. 0.2.0)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Architecture guard, format, unit tests and lint
+        run: |
+          bash tools/check-architecture.sh
+          ./gradlew --console=plain spotlessCheck \
+            :depotcore-core:testDebugUnitTest \
+            :depotcore-steam:testDebugUnitTest \
+            :depotcore-core:lint \
+            :depotcore-steam:lint
+
+      - name: Publish :depotcore-core and :depotcore-steam to Maven Central
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyId: ${{ secrets.SIGNING_IN_MEMORY_KEY_ID }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
+        run: |
+          VERSION_PROP=""
+          if [ -n "${{ inputs.version }}" ]; then
+            VERSION_PROP="-Pdepotcore.publishVersion=${{ inputs.version }}"
+          elif [[ "${{ github.ref_name }}" == v* ]]; then
+            VERSION_PROP="-Pdepotcore.publishVersion=${GITHUB_REF_NAME#v}"
+          fi
+          ./gradlew --console=plain \
+            :depotcore-core:publishToMavenCentral \
+            :depotcore-steam:publishToMavenCentral \
+            $VERSION_PROP

@@ -1,63 +1,63 @@
 # DepotCore
 
-Android/Kotlin game-depot SDKs and a multi-source companion plugin APK for [Amphora](https://github.com/amphora-build/amphora) (Plugin Protocol v1.0).
+Modular Android/Kotlin game-depot SDKs and a reference multi-source companion plugin APK for [Amphora](https://github.com/amphora-build/amphora) (Plugin Protocol v1.0).
 
 > Unofficial community project, not affiliated with Valve Corporation or any storefront. Legitimate owned / free-to-play licenses only — zero DRM bypass, zero credential proxying.
 
-## Modules
+## Architecture
 
-| Module | Coordinates / Package | Role |
-|---|---|---|
-| `:steam-sdk` | `io.github.depotcore:steam-sdk:0.1.0` (`io.github.depotcore.steam`) | Zero-UI, storage-agnostic Steam CM / PICS / CDN / Depot downloader SDK built on JavaSteam 1.8.0 (MIT). |
-| `:app` | `io.github.depotcore.amphora` | Multi-source Amphora Plugin Protocol v1.0 companion APK (`CATALOG \| INSTALL \| SEARCH \| FEEDS`, zero storage permissions). Exposes `io.github.depotcore.steam` today; structured to host additional sources (`gog`, `epic`) in the same APK. |
+Dependencies strictly flow in one direction:
 
-## `:steam-sdk` Highlights
+```text
+:app  ──►  :depotcore-steam  ──►  :depotcore-core
+```
 
-- **Pure Kotlin public API**: encapsulates `in.dragonbra.javasteam.*` internals (`SteamGuardAuthenticator`, `DepotChunkSpec`, `SteamException`, `DepotFileSink`).
-- **Auth & Session (`SteamSessionManager`)**: QR & Password + Steam Guard, `AndroidKeystoreCredentialVault` (AES-256-GCM), safe BouncyCastle JCA append (`SteamCryptoInit`), high-concurrency OkHttpClient (`maxRequests=64`, `maxRequestsPerHost=16`, 15s read timeout).
-- **Catalog & PICS (`SteamCatalogRepository`, `SteamAppInfoParser`, `SteamPicsCache`)**:
-  - Persistent on-disk PICS VDF cache keyed by `changeNumber`.
-  - Mutually exclusive `osarch` 64-bit / 32-bit depot filtering (falls back to 32-bit for 32-bit-only titles).
-  - Strict DLC entitlement filtering (`dlcappid` + `extended.listofdlc`), `depotfromapp`, `sharedinstall` skipping, localized hashed artwork.
-- **High-Throughput Resilient Downloader (`SteamDepotDownloader`, `JavaSteamDepotSource`)**:
-  - Pluggable `DepotFileSink` (includes `LocalDirectoryFileSink` for direct directory installs and supports out-of-process `FileBroker` / SAF sinks).
-  - Case-insensitive multi-depot file merging & canonical directory casing + explicit empty manifest directory creation.
-  - Graceful skip of unentitled optional DLC depots (`ACCESS_DENIED`).
-  - Lazy `CDNAuthToken` (requested on HTTP 401/403 only), warm top-4 CDN server pool, Valve SteamPipe origin cold-chunk HTTP 503 hydration retry window (up to 95s without quarantining healthy edge servers), JavaSteam 1.8.0 chunk buffer workaround.
-  - Single-open `FileChannel` per staged `.part` file, 8-way parallel small-file pipeline, async full-file SHA-1 verification + rename, mid-file chunk checkpoints, delta updates.
+| Module | Maven Central Coordinates | Package | Role |
+|---|---|---|---|
+| `:depotcore-core` | `io.github.depotcore:depotcore-core:0.2.0` | `io.github.depotcore.core` | Zero-account, zero-JavaSteam, zero-Ktor depot engine: convergent downloader (`SteamDepotDownloader`), pure Kotlin chunk codec (AES-256-ECB/CBC, Valve Adler-32, VZip LZMA, VZstd 16 KB aligned, ZIP, SHA-1), `DepotFileSink` / `LocalDirectoryFileSink`, `ChunkCheckpointStore`, byte-level `SteamManifestCache`, and `SteamLaunchResolver` / `ExePicker`. |
+| `:depotcore-steam` | `io.github.depotcore:depotcore-steam:0.2.0` | `io.github.depotcore.steam` | Optional Steam account layer built on JavaSteam 1.8.0 (MIT): CM session & QR/password auth (`SteamSessionManager`), `AndroidKeystoreCredentialVault`, PICS catalog & disk VDF cache (`SteamCatalogRepository`, `SteamAppInfoParser`, `SteamPicsCache`), `SteamStoreHttpClient`, and `JavaSteamDepotSource`. |
+| `:app` | *(not published)* | `io.github.depotcore.amphora` | Reference Amphora Plugin Protocol v1.0 companion APK (`CATALOG \| INSTALL \| SEARCH \| FEEDS`, zero storage permissions). |
 
-## Consuming `:steam-sdk`
+## Highlights
 
-`:steam-sdk` configures `maven-publish` (`release` variant + sources JAR) with bundled `consumer-rules.pro` and `jitpack.yml`:
+- **Clean Core Isolation (`:depotcore-core`)**:
+  - Runtime dependencies are strictly `org.tukaani:xz` + `com.github.luben:zstd-jni@aar` — no `javasteam`, no `io.ktor`, no `protobuf`, no `AndroidKeyStore`, no UI, no Amphora plugin API.
+  - Enforced in CI by [`tools/check-architecture.sh`](tools/check-architecture.sh).
+  - Case-insensitive multi-depot file merging & canonical directory casing, explicit empty manifest directory creation, single-open `FileChannel` per `.part` file, 8-way parallel small-file pipeline, async full-file SHA-1 verification + rename, mid-file chunk checkpoints, and delta updates.
+- **Steam Account Layer (`:depotcore-steam`)**:
+  - `api(project(":depotcore-core"))` exposes core models and downloader types seamlessly.
+  - Persistent PICS VDF cache keyed by `changeNumber`, mutually exclusive `osarch` 64-bit / 32-bit depot filtering, strict DLC entitlement filtering (`dlcappid` + `extended.listofdlc`), `depotfromapp`, `sharedinstall` skipping, localized hashed artwork.
+  - Lazy `CDNAuthToken` (requested on HTTP 401/403 only), warm top-4 CDN server pool, Valve SteamPipe origin cold-chunk HTTP 503 hydration retry window (up to 95s without quarantining healthy edge servers).
 
-- **JitPack**:
-  ```kotlin
-  // settings.gradle.kts
-  dependencyResolutionManagement {
-      repositories {
-          maven("https://jitpack.io")
-      }
-  }
+## Consuming from Maven Central
 
-  // build.gradle.kts
-  dependencies {
-      implementation("com.github.depotcore:depotcore:v0.1.0")
-  }
-  ```
-- **Git submodule / Gradle Composite Build**:
-  ```kotlin
-  includeBuild("external/depotcore")
-  // dependency: implementation("io.github.depotcore:steam-sdk:0.1.0")
-  ```
-- **Local Maven**: `./gradlew :steam-sdk:publishToMavenLocal`
+```kotlin
+dependencies {
+    // Core depot engine only (for anonymous / alternate depot sources)
+    implementation("io.github.depotcore:depotcore-core:0.2.0")
 
-## Building
+    // Or full Steam account + CM + PICS + CDN layer (transitively includes depotcore-core)
+    implementation("io.github.depotcore:depotcore-steam:0.2.0")
+}
+```
+
+## Building & Verifying
 
 ```bash
-# Standalone SDK verification (zero external local Maven dependencies)
-./gradlew spotlessCheck :steam-sdk:testDebugUnitTest :steam-sdk:lint :steam-sdk:assembleRelease
+# Architecture boundary guard + standalone library gate
+bash tools/check-architecture.sh
+./gradlew spotlessCheck \
+  :depotcore-core:testDebugUnitTest \
+  :depotcore-steam:testDebugUnitTest \
+  :depotcore-core:lint \
+  :depotcore-steam:lint \
+  :depotcore-core:assembleRelease \
+  :depotcore-steam:assembleRelease
 
-# Full build including the Amphora companion APK (requires amphora-plugin-api:0.2.0 in mavenLocal)
+# Local Maven publish (generates release AAR + sources + javadoc + POM)
+./gradlew :depotcore-core:publishToMavenLocal :depotcore-steam:publishToMavenLocal
+
+# Full build including the reference Amphora companion APK
 ./gradlew spotlessCheck testDebugUnitTest lint :app:assembleRelease
 ```
 

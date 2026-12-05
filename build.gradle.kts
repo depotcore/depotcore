@@ -2,6 +2,7 @@ plugins {
     id("com.android.application") version "9.4.0" apply false
     id("com.android.library") version "9.4.0" apply false
     id("com.diffplug.spotless") version "8.0.0"
+    id("com.vanniktech.maven.publish") version "0.37.0" apply false
 }
 
 spotless {

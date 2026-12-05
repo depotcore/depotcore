@@ -1,4 +1,4 @@
 jdk:
   - openjdk17
 install:
-  - ./gradlew :steam-sdk:publishToMavenLocal -x test -x lint
+  - ./gradlew :depotcore-core:testDebugUnitTest :depotcore-steam:testDebugUnitTest :depotcore-core:lint :depotcore-steam:lint :depotcore-core:publishToMavenLocal :depotcore-steam:publishToMavenLocal
