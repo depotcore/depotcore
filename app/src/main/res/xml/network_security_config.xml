@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Do not add <domain-config> entries here: Android's RootTrustManager then requires
+         hostname-aware checkServerTrusted(chain, authType, host), which Ktor CIO's TLS
+         handshake (used by JavaSteam WebSocket CM connections) does not invoke. -->
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

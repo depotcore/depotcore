@@ -1,0 +1,4 @@
+jdk:
+  - openjdk17
+install:
+  - ./gradlew :steam-sdk:publishToMavenLocal -x test -x lint

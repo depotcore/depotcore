@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DepotCore</string>
+    <string name="plugin_name">Steam</string>
+    <string name="setup_overline">STEAM · 游戏来源</string>
+    <string name="setup_title">连接 Steam</string>
+    <string name="setup_hint">登录你的 Steam 账号以浏览并安装已拥有的 Windows 游戏。</string>
+    <string name="setup_signed_in">已登录：%1$s</string>
+    <string name="setup_caller">请求方：%1$s</string>
+    <string name="setup_tab_qr">扫码登录</string>
+    <string name="setup_tab_password">账号密码</string>
+    <string name="setup_qr_loading">正在向 Steam 请求登录二维码…</string>
+    <string name="setup_qr_prompt">使用 Steam 手机客户端扫码确认，无需在本插件中输入密码。</string>
+    <string name="setup_qr_refresh">刷新二维码</string>
+    <string name="setup_username_label">STEAM 账号名</string>
+    <string name="setup_username_hint">输入账号名</string>
+    <string name="setup_password_label">密码</string>
+    <string name="setup_password_hint">输入密码</string>
+    <string name="setup_show">显示</string>
+    <string name="setup_hide">隐藏</string>
+    <string name="setup_sign_in">登录</string>
+    <string name="setup_signing_in">正在登录…</string>
+    <string name="setup_sign_out">退出登录</string>
+    <string name="setup_signing_out">正在退出…</string>
+    <string name="setup_done">完成</string>
+    <string name="setup_guard_device_confirm">请在 Steam 手机客户端中确认本次登录…</string>
+    <string name="setup_guard_totp_label">STEAM 令牌验证码</string>
+    <string name="setup_guard_email_label">邮箱验证码（%1$s）</string>
+    <string name="setup_guard_code_hint">5 位验证码</string>
+    <string name="setup_guard_wrong_code">验证码无效，请重新输入。</string>
+    <string name="setup_guard_submit">提交验证码</string>
+    <string name="setup_credentials_required">请输入 Steam 账号名和密码。</string>
+    <string name="setup_disclaimer">非官方社区插件。登录凭据仅经 Android Keystore 加密保存在本插件私有空间中，绝不向 Amphora 暴露或经由第三方中转。</string>
+    <string name="setup_account_id">SteamID %1$d</string>
+    <string name="setup_error_auth">登录失败：%1$s</string>
+    <string name="setup_error_rate_limit">Steam 登录请求过于频繁，请稍后再试。</string>
+    <string name="setup_error_expired">二维码已过期，请点击刷新二维码重试。</string>
+
+    <string name="feed_recently_played">最近游玩</string>
+    <string name="feed_top_sellers">热销商品</string>
+    <string name="feed_new_releases">新品上架</string>
+    <string name="feed_free_to_play">免费游玩</string>
+
+    <string name="variant_default_branch">正式版（%1$s）</string>
+    <string name="variant_branch">%1$s（%2$s）</string>
+
+    <string name="unsupported_no_windows">暂无可用的 Windows 内容库</string>
+    <string name="unsupported_anticheat">需要暂不支持的内核反作弊（%1$s）</string>
+
+    <string name="error_needs_setup">请先在插件设置中登录 Steam 账号。</string>
+    <string name="error_network">无法连接 Steam 服务器，请检查网络后重试。</string>
+    <string name="error_storage">剩余存储空间不足，无法安装该游戏。</string>
+    <string name="error_not_found">未找到对应的游戏、分支或安装任务。</string>
+    <string name="error_not_owned">当前 Steam 账号未拥有该内容库的许可。</string>
+    <string name="error_unsupported">该 Steam 游戏没有可安装的 Windows 版本。</string>
+    <string name="error_corrupt">Steam 内容校验失败，请重试安装。</string>
+    <string name="error_io">写入游戏文件时发生错误。</string>
+    <string name="error_unknown">安装发生异常，请重试。</string>
+
+    <string name="notif_channel_name">Steam 下载</string>
+    <string name="notif_downloading">正在下载 %1$s</string>
+</resources>

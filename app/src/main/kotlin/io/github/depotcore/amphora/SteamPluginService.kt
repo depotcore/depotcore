@@ -1,0 +1,281 @@
+package io.github.depotcore.amphora
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.ParcelFileDescriptor
+import build.amphora.plugin.ArtworkKind
+import build.amphora.plugin.Capability
+import build.amphora.plugin.CatalogFeed
+import build.amphora.plugin.CatalogPage
+import build.amphora.plugin.FileBroker
+import build.amphora.plugin.GameSourcePluginService
+import build.amphora.plugin.HostInfo
+import build.amphora.plugin.InstallCallback
+import build.amphora.plugin.InstallRequest
+import build.amphora.plugin.PluginError
+import build.amphora.plugin.PluginException
+import build.amphora.plugin.PluginInfo
+import build.amphora.plugin.SourceGame
+import build.amphora.plugin.pluginError
+import io.github.depotcore.steam.AndroidKeystoreCredentialVault
+import io.github.depotcore.steam.JavaSteamDepotSource
+import io.github.depotcore.steam.SteamCatalogRepository
+import io.github.depotcore.steam.SteamDepotDownloader
+import io.github.depotcore.steam.SteamException
+import io.github.depotcore.steam.SteamGameRecord
+import io.github.depotcore.steam.SteamManifestCache
+import io.github.depotcore.steam.SteamSessionManager
+import io.github.depotcore.steam.SteamStoreHttpClient
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.Executors
+
+/**
+ * Standalone Steam Companion APK service implementing Amphora Game Source Plugin Protocol v1.0.
+ *
+ * Delegates all Steam CM/PICS/CDN/Depot logic to the standalone `:steam-sdk` library module and
+ * bridges only AIDL Parcelables, Keystore credentials, UIDT job anchor, and `FileBroker` I/O.
+ */
+class SteamPluginService : GameSourcePluginService() {
+    override val pluginId: String = PLUGIN_ID
+    override val displayName: String get() = getString(R.string.plugin_name)
+    override val implVersion: String by lazy {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0"
+    }
+    override val capabilities: Int = Capability.CATALOG or Capability.INSTALL or Capability.SEARCH or Capability.FEEDS
+
+    private val vault by lazy { sharedVault(applicationContext) }
+    private val catalog by lazy { sharedCatalog(applicationContext) }
+    private val coordinator by lazy { sharedCoordinator(applicationContext) }
+
+    @Volatile private var lastHostLocale: String = Locale.getDefault().toLanguageTag()
+
+    override fun onHandshake(callerUid: Int, host: HostInfo): PluginInfo = PluginInfo().apply {
+        host.locale?.takeIf { it.isNotBlank() }?.let { lastHostLocale = it }
+        val configured = vault.hasStoredSession()
+        state = if (configured) PluginInfo.STATE_READY else PluginInfo.STATE_NEEDS_SETUP
+        accountName = if (configured) vault.cachedAccountDisplayName() else null
+        setupHint = if (configured) null else getString(R.string.setup_hint)
+        // C5: Always offer setupIntent (even when READY) so the host has a permanent Account/Settings entry.
+        val intent = Intent(this@SteamPluginService, SteamSetupActivity::class.java)
+            .putExtra(SteamSetupActivity.EXTRA_CALLER_UID, callerUid)
+        setupIntent = PendingIntent.getActivity(
+            this@SteamPluginService,
+            callerUid,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        feeds = BROWSE_FEEDS.map { spec ->
+            CatalogFeed().apply {
+                id = spec.id
+                label = getString(spec.labelRes)
+            }
+        }
+    }
+
+    override fun onListGames(callerUid: Int, pageToken: String?, pageSize: Int): CatalogPage = translateSdkErrors {
+        // pageToken == null is only the first page, not a user-requested refresh. Forcing a full
+        // PICS refresh here made every catalog open pay for the entire library again and could
+        // exceed the protocol's 10 s synchronous-call budget on large accounts.
+        val games = catalog.getLibrary(forceRefresh = false, localeTag = lastHostLocale)
+        CatalogSlicer.slice(games.map(::toSummary), pageToken, pageSize)
+    }
+
+    override fun onSearchGames(callerUid: Int, query: String, pageToken: String?, pageSize: Int): CatalogPage =
+        translateSdkErrors {
+            val clean = query.trim()
+            if (clean.isEmpty()) return@translateSdkErrors onListGames(callerUid, pageToken, pageSize)
+            val found = catalog.searchGames(clean, localeTag = lastHostLocale)
+            CatalogSlicer.slice(found.map(::toSummary), pageToken, pageSize)
+        }
+
+    override fun onListFeedGames(callerUid: Int, feedId: String, pageToken: String?, pageSize: Int): CatalogPage =
+        translateSdkErrors {
+            if (BROWSE_FEEDS.none { it.id == feedId }) {
+                fail(PluginError.CODE_NOT_FOUND, R.string.error_not_found)
+            }
+            val items = catalog.getFeedGames(feedId, localeTag = lastHostLocale)
+            CatalogSlicer.slice(items.map(::toSummary), pageToken, pageSize)
+        }
+
+    override fun onGetGame(callerUid: Int, sourceGameId: String): SourceGame? = translateSdkErrors {
+        val appId = sourceGameId.toIntOrNull()?.takeIf { it > 0 } ?: return@translateSdkErrors null
+        val game = catalog.getGame(appId, localeTag = lastHostLocale) ?: return@translateSdkErrors null
+        SteamPluginMappers.toDetail(
+            game = game,
+            noWindowsMsg = getString(R.string.unsupported_no_windows),
+            antiCheatMsg = { ac -> getString(R.string.unsupported_anticheat, ac) },
+            defaultBranchLabel = { build -> getString(R.string.variant_default_branch, build) },
+            branchLabel = { name, build -> getString(R.string.variant_branch, name, build) },
+        )
+    }
+
+    override fun onOpenArtwork(callerUid: Int, sourceGameId: String, kind: String): ParcelFileDescriptor? {
+        if (kind != ArtworkKind.COVER && kind != ArtworkKind.ICON && kind != ArtworkKind.HERO) return null
+        val appId = sourceGameId.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val urls = catalog.lookupArtworkUrls(appId)
+        val candidates = when (kind) {
+            ArtworkKind.HERO -> urls.heroCandidates
+            ArtworkKind.ICON -> urls.iconCandidates
+            else -> urls.coverCandidates
+        }
+        if (candidates.isEmpty()) return null
+        return createArtworkPipe { out ->
+            sharedStoreHttp.streamArtwork(candidates, out)
+        }
+    }
+
+    override fun onStartInstall(callerUid: Int, req: InstallRequest, sink: FileBroker, cb: InstallCallback): String =
+        translateSdkErrors {
+            val appId = req.sourceGameId?.toIntOrNull()?.takeIf { it > 0 }
+                ?: fail(PluginError.CODE_NOT_FOUND, R.string.error_not_found)
+            val locale = req.locale?.takeIf { it.isNotBlank() } ?: lastHostLocale
+            // Host normally calls getGame() before startInstall(); prefer that already-parsed record
+            // so the Binder call does not block on a fresh PICS round-trip.
+            val game = catalog.getCachedGame(appId)?.takeIf { it.branches.isNotEmpty() }
+                ?: catalog.getGame(appId, localeTag = locale)
+                ?: fail(PluginError.CODE_NOT_FOUND, R.string.error_not_found)
+            if (!game.owned) {
+                if (!game.isFreeToPlay || !catalog.claimFreeLicense(appId)) {
+                    fail(PluginError.CODE_UNSUPPORTED, R.string.error_not_owned)
+                }
+            }
+            val branch = game.branches.firstOrNull { it.name == req.variantId }
+                ?: fail(PluginError.CODE_NOT_FOUND, R.string.error_not_found)
+            if (!game.hasWindowsSupport || branch.depots.isEmpty()) {
+                fail(PluginError.CODE_UNSUPPORTED, R.string.error_unsupported)
+            }
+            coordinator.start(callerUid, game, branch, req, sink, cb)
+        }
+
+    override fun onAttachInstall(callerUid: Int, installId: String, sink: FileBroker, cb: InstallCallback) =
+        translateSdkErrors {
+            coordinator.attach(callerUid, installId, sink, cb)
+        }
+
+    override fun onControlInstall(callerUid: Int, installId: String, action: Int) = translateSdkErrors {
+        coordinator.control(callerUid, installId, action)
+    }
+
+    override fun onHostDisconnected(callerUid: Int, installId: String) =
+        coordinator.onHostDisconnected(callerUid, installId)
+
+    private inline fun <T> translateSdkErrors(block: () -> T): T = try {
+        block()
+    } catch (e: SteamException) {
+        throw SteamPluginMappers.toPluginException(e) { code -> errorMessage(applicationContext, code) }
+    }
+
+    private fun toSummary(game: SteamGameRecord): SourceGame = SteamPluginMappers.toSummary(
+        game = game,
+        noWindowsMsg = getString(R.string.unsupported_no_windows),
+        antiCheatMsg = { ac -> getString(R.string.unsupported_anticheat, ac) },
+    )
+
+    private fun fail(code: Int, messageRes: Int, retryable: Boolean = false): Nothing =
+        throw PluginException(pluginError(code, getString(messageRes), retryable = retryable))
+
+    private data class FeedSpec(val id: String, val labelRes: Int)
+
+    companion object {
+        const val PLUGIN_ID = "io.github.depotcore.steam"
+        private const val VAULT_PREFS = "steam_credentials_v1"
+        private const val VAULT_KEY_ALIAS = "depotcore_steam_vault_aes256_gcm"
+
+        private val BROWSE_FEEDS = listOf(
+            FeedSpec(SteamCatalogRepository.FEED_RECENTLY_PLAYED, R.string.feed_recently_played),
+            FeedSpec(SteamCatalogRepository.FEED_TOP_SELLERS, R.string.feed_top_sellers),
+            FeedSpec(SteamCatalogRepository.FEED_NEW_RELEASES, R.string.feed_new_releases),
+            FeedSpec(SteamCatalogRepository.FEED_FREE_TO_PLAY, R.string.feed_free_to_play),
+        )
+
+        private val sharedStoreHttp = SteamStoreHttpClient()
+        private val taskExecutor = Executors.newCachedThreadPool { r ->
+            Thread(r, "steam-install").apply { isDaemon = true }
+        }
+        private val chunkExecutor = Executors.newFixedThreadPool(12) { r ->
+            Thread(r, "steam-chunk").apply { isDaemon = true }
+        }
+
+        private var sessionManager: SteamSessionManager? = null
+        private var catalogRepo: SteamCatalogRepository? = null
+        private var installCoordinator: AmphoraInstallCoordinator? = null
+
+        internal fun sharedVault(context: Context): AndroidKeystoreCredentialVault =
+            AndroidKeystoreCredentialVault(context.applicationContext, VAULT_PREFS, VAULT_KEY_ALIAS)
+
+        @Synchronized
+        internal fun sharedSessionManager(context: Context): SteamSessionManager {
+            val appCtx = context.applicationContext
+            return sessionManager ?: SteamSessionManager(
+                vault = sharedVault(appCtx),
+                cmCacheFile = File(appCtx.cacheDir, "steam_cm_servers.bin"),
+                deviceNamePrefix = "Amphora",
+            ).also { sessionManager = it }
+        }
+
+        @Synchronized
+        internal fun sharedCatalog(context: Context): SteamCatalogRepository {
+            val appCtx = context.applicationContext
+            return catalogRepo ?: SteamCatalogRepository(
+                sessionManager = sharedSessionManager(appCtx),
+                storeHttp = sharedStoreHttp,
+                picsCacheDir = File(appCtx.cacheDir, "pics_cache"),
+            ).also { catalogRepo = it }
+        }
+
+        @Synchronized
+        internal fun sharedCoordinator(context: Context): AmphoraInstallCoordinator {
+            val appCtx = context.applicationContext
+            return installCoordinator ?: run {
+                val store = SteamInstallStore(File(appCtx.filesDir, "installs.json"))
+                val downloader = SteamDepotDownloader(
+                    taskExecutor = taskExecutor,
+                    chunkExecutor = chunkExecutor,
+                    depotSource = JavaSteamDepotSource(
+                        sessionManager = sharedSessionManager(appCtx),
+                        manifestCache = SteamManifestCache(File(appCtx.cacheDir, "manifest_cache")),
+                    ),
+                    checkpointStore = store,
+                    maxConcurrentChunks = 10,
+                )
+                AmphoraInstallCoordinator(
+                    downloader = downloader,
+                    store = store,
+                    gameLookup = { appId, locale -> sharedCatalog(appCtx).getGame(appId, locale) },
+                    message = { code -> errorMessage(appCtx, code) },
+                    anchor = object : SteamTransferAnchor {
+                        override fun start(
+                            installId: String,
+                            title: String,
+                            estimatedBytes: Long,
+                            allowMetered: Boolean,
+                        ) = SteamTransferJobService.startAnchor(appCtx, installId, title, estimatedBytes, allowMetered)
+
+                        override fun stop(installId: String) = SteamTransferJobService.stopAnchor(appCtx, installId)
+                    },
+                )
+            }.also { installCoordinator = it }
+        }
+
+        fun invalidateCaches() {
+            catalogRepo?.invalidate()
+        }
+
+        fun isInstallRunning(installId: String): Boolean = installCoordinator?.isRunning(installId) == true
+
+        private fun errorMessage(context: Context, code: Int): String = context.getString(
+            when (code) {
+                PluginError.CODE_NEEDS_SETUP -> R.string.error_needs_setup
+                PluginError.CODE_NETWORK -> R.string.error_network
+                PluginError.CODE_STORAGE -> R.string.error_storage
+                PluginError.CODE_NOT_FOUND -> R.string.error_not_found
+                PluginError.CODE_UNSUPPORTED -> R.string.error_unsupported
+                PluginError.CODE_CORRUPT -> R.string.error_corrupt
+                PluginError.CODE_IO -> R.string.error_io
+                else -> R.string.error_unknown
+            },
+        )
+    }
+}
