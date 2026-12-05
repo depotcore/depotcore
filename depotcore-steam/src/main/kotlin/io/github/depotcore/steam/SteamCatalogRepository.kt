@@ -5,6 +5,12 @@ import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPlayerSteamclient.CPlayer_GetOwnedGames_Request
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.PICSRequest
 import `in`.dragonbra.javasteam.types.KeyValue
+import io.github.depotcore.core.SteamArtworkUrls
+import io.github.depotcore.core.SteamErrorCode
+import io.github.depotcore.core.SteamException
+import io.github.depotcore.core.SteamGameRecord
+import io.github.depotcore.core.SteamLaunchResolver
+import io.github.depotcore.core.StoreItemHit
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -74,7 +80,7 @@ class SteamCatalogRepository(
             }
         }
 
-        val preferredLang = SteamAppInfoParser.steamLanguageForLocale(localeTag)
+        val preferredLang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
         val (hints, allOwnedApps, pkgDepots) = hydrateEntitlements(session, force = true)
 
         // Warm in-memory map from persistent disk PICS cache first, then fetch missing apps in batches.
@@ -150,7 +156,7 @@ class SteamCatalogRepository(
         // Ensure ownedAppIds / ownedDepotIds are hydrated even if getGame is called before getLibrary.
         hydrateEntitlements(session, force = false)
 
-        val preferredLang = SteamAppInfoParser.steamLanguageForLocale(localeTag)
+        val preferredLang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
         hydrateFromDiskCache(listOf(appId))
         if (synchronized(lock) { !rawAppInfo.containsKey(appId) }) {
             fetchAndCacheAppInfo(session, listOf(appId))
@@ -226,7 +232,7 @@ class SteamCatalogRepository(
     }
 
     fun searchGames(query: String, localeTag: String): List<SteamGameRecord> {
-        val lang = SteamAppInfoParser.steamLanguageForLocale(localeTag)
+        val lang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
         val hits = storeHttp.searchStore(query, language = lang)
         return mapStoreHits(hits)
     }
@@ -237,7 +243,7 @@ class SteamCatalogRepository(
             return lib.filter { it.lastPlayedEpochSec > 0L || it.playtimeMinutes > 0 }
                 .sortedByDescending { it.lastPlayedEpochSec }
         }
-        val lang = SteamAppInfoParser.steamLanguageForLocale(localeTag)
+        val lang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
         val hits = storeHttp.fetchFeaturedFeed(feedId, language = lang)
         return mapStoreHits(hits)
     }

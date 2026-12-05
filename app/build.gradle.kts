@@ -90,7 +90,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":steam-sdk"))
+    implementation(project(":depotcore-steam"))
     implementation("build.amphora:amphora-plugin-api:0.2.0")
     // Lightweight QR matrix generator for Steam QR login UI
     implementation("com.google.zxing:core:3.5.3")

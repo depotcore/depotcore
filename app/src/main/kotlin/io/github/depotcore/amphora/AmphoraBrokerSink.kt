@@ -4,10 +4,10 @@ import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import build.amphora.plugin.FileBroker
-import io.github.depotcore.steam.DepotFileSink
-import io.github.depotcore.steam.DepotFileStat
-import io.github.depotcore.steam.DepotWriteSession
-import io.github.depotcore.steam.SinkDisconnectedException
+import io.github.depotcore.core.DepotFileSink
+import io.github.depotcore.core.DepotFileStat
+import io.github.depotcore.core.DepotWriteSession
+import io.github.depotcore.core.SinkDisconnectedException
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.MessageDigest

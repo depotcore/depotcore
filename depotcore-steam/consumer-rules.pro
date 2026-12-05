@@ -1,4 +1,4 @@
-# Consumer R8/ProGuard keep rules for io.github.depotcore:steam-sdk
+# Consumer R8/ProGuard keep rules for io.github.depotcore:depotcore-steam
 
 # JavaSteam reflection (handlers, RPC services, callbacks, binary serializables)
 -keep class in.dragonbra.javasteam.** { *; }
@@ -13,10 +13,6 @@
 -dontwarn io.ktor.**
 -dontwarn org.slf4j.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
-
-# Zstd JNI native callbacks
--keep class com.github.luben.zstd.** { *; }
--dontwarn com.github.luben.zstd.**
 
 # BouncyCastle JCA providers registered dynamically by class name
 -keep class org.bouncycastle.jce.provider.** { *; }

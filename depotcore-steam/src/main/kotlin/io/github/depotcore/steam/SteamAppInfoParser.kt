@@ -1,6 +1,12 @@
 package io.github.depotcore.steam
 
 import `in`.dragonbra.javasteam.types.KeyValue
+import io.github.depotcore.core.SteamArtworkUrls
+import io.github.depotcore.core.SteamBranchSpec
+import io.github.depotcore.core.SteamDepotSpec
+import io.github.depotcore.core.SteamGameRecord
+import io.github.depotcore.core.SteamLaunchEntry
+import io.github.depotcore.core.SteamLaunchResolver
 import java.util.Locale
 
 /**
@@ -151,92 +157,6 @@ object SteamAppInfoParser {
             }
         }
         return appIds to depotIds
-    }
-
-    /** Parses build token (`"b:<build>;<depot>:<manifest>,..."`) into depot->manifest map. */
-    fun parseInstalledManifests(installedToken: String?): Map<Int, Long> {
-        if (installedToken.isNullOrBlank()) return emptyMap()
-        val semicolon = installedToken.indexOf(';')
-        if (semicolon < 0 || semicolon + 1 >= installedToken.length) return emptyMap()
-        val result = LinkedHashMap<Int, Long>()
-        for (entry in installedToken.substring(semicolon + 1).split(',')) {
-            val parts = entry.split(':')
-            if (parts.size != 2) continue
-            val depotId = parts[0].toIntOrNull() ?: continue
-            val manifest = parts[1].toLongOrNull() ?: continue
-            result[depotId] = manifest
-        }
-        return result
-    }
-
-    /** Maps a BCP-47 locale (e.g. `"zh-CN"`, `"en-US"`) to Steam's depot language key. */
-    fun steamLanguageForLocale(localeTag: String?): String {
-        val lower = localeTag?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        return when {
-            lower.startsWith("zh-tw") || lower.startsWith("zh-hk") || lower.startsWith("zh-hant") -> "tchinese"
-            lower.startsWith("zh") -> "schinese"
-            lower.startsWith("ja") -> "japanese"
-            lower.startsWith("ko") -> "koreana"
-            lower.startsWith("fr") -> "french"
-            lower.startsWith("de") -> "german"
-            lower.startsWith("es") -> "spanish"
-            lower.startsWith("ru") -> "russian"
-            lower.startsWith("pt-br") -> "brazilian"
-            lower.startsWith("pt") -> "portuguese"
-            lower.startsWith("it") -> "italian"
-            lower.startsWith("pl") -> "polish"
-            else -> "english"
-        }
-    }
-
-    /** Builds validated [SteamLaunchTarget] list matching existing files inside the installed directory. */
-    fun resolveLaunchTargets(
-        launchEntries: List<SteamLaunchEntry>,
-        gameTitle: String,
-        installedFiles: Collection<String>,
-        installedDirs: Set<String>,
-    ): List<SteamLaunchTarget> {
-        val fileByLower = LinkedHashMap<String, String>()
-        for (f in installedFiles) {
-            fileByLower.putIfAbsent(f.lowercase(Locale.ROOT), f)
-        }
-        val dirByLower = LinkedHashMap<String, String>()
-        for (d in installedDirs) {
-            dirByLower.putIfAbsent(d.lowercase(Locale.ROOT), d)
-        }
-
-        val matched = ArrayList<SteamLaunchTarget>()
-        val seenExe = HashSet<String>()
-        for (entry in launchEntries) {
-            val actualExe = fileByLower[entry.exeRelPath.lowercase(Locale.ROOT)] ?: continue
-            if (!actualExe.endsWith(".exe", ignoreCase = true)) continue
-            if (!seenExe.add(actualExe.lowercase(Locale.ROOT))) continue
-
-            val resolvedDir = entry.workingDirRel
-                ?.takeIf { it.isNotBlank() }
-                ?.let { dirByLower[it.lowercase(Locale.ROOT)] }
-
-            matched += SteamLaunchTarget(
-                exeRelPath = actualExe,
-                workingDirRel = resolvedDir,
-                args = entry.args,
-                label = entry.description?.takeIf { it.isNotBlank() } ?: gameTitle,
-                primary = matched.isEmpty(),
-            )
-        }
-
-        if (matched.isNotEmpty()) return matched
-
-        val picked = ExePicker.pick(installedFiles, gameTitle) ?: return emptyList()
-        return listOf(
-            SteamLaunchTarget(
-                exeRelPath = picked,
-                workingDirRel = null,
-                args = emptyList(),
-                label = gameTitle,
-                primary = true,
-            ),
-        )
     }
 
     private fun parseBranches(
@@ -417,7 +337,7 @@ object SteamAppInfoParser {
         val entries = ArrayList<Pair<Int, SteamLaunchEntry>>()
         for (child in launchNode.children) {
             val rawExe = child["executable"].asString()?.trim().orEmpty()
-            val cleanExe = sanitizeRelPath(rawExe) ?: continue
+            val cleanExe = SteamLaunchResolver.sanitizeRelPath(rawExe) ?: continue
             if (!cleanExe.endsWith(".exe", ignoreCase = true)) continue
 
             val cfg = child["config"]
@@ -429,8 +349,9 @@ object SteamAppInfoParser {
 
             val type = child["type"].asString()?.trim()?.lowercase(Locale.ROOT)
             val osArch = cfg["osarch"].asString()?.trim()
-            val workingDir = child["workingdir"].asString()?.trim()?.takeIf { it.isNotEmpty() }?.let(::sanitizeRelPath)
-            val args = splitArgs(child["arguments"].asString().orEmpty())
+            val workingDir = child["workingdir"].asString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let(SteamLaunchResolver::sanitizeRelPath)
+            val args = SteamLaunchResolver.splitArgs(child["arguments"].asString().orEmpty())
             val desc = child["description"].asString()?.trim()?.takeIf { it.isNotEmpty() }
 
             val priority = launchRank(type, osArch)
@@ -567,87 +488,5 @@ object SteamAppInfoParser {
         val antiCheatExt = extended["anticheat"].asString()?.trim()
         if (!antiCheatExt.isNullOrEmpty()) return antiCheatExt
         return null
-    }
-
-    fun sanitizeRelPath(raw: String): String? {
-        val normalized = raw.replace('\\', '/').trim().trimStart('/')
-        if (normalized.isEmpty() || '\u0000' in normalized) return null
-        if (normalized.length >= 2 && normalized[1] == ':') return null
-        val segments = normalized.split('/').filter { it.isNotEmpty() }
-        if (segments.isEmpty()) return null
-        if (segments.any { it == "." || it == ".." }) return null
-        return segments.joinToString("/")
-    }
-
-    internal fun splitArgs(raw: String): List<String> {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        val result = ArrayList<String>()
-        val cur = StringBuilder()
-        var inQuote = false
-        var quoteChar = '"'
-        for (ch in trimmed) {
-            when {
-                inQuote && ch == quoteChar -> inQuote = false
-                !inQuote && (ch == '"' || ch == '\'') -> {
-                    inQuote = true
-                    quoteChar = ch
-                }
-                !inQuote && ch.isWhitespace() -> {
-                    if (cur.isNotEmpty()) {
-                        result += cur.toString()
-                        cur.setLength(0)
-                    }
-                }
-                else -> cur.append(ch)
-            }
-        }
-        if (cur.isNotEmpty()) result += cur.toString()
-        return result
-    }
-}
-
-/** Fallback `.exe` selector when AppInfo `config.launch` has no matching file. */
-object ExePicker {
-    private val IGNORED_PATTERNS = listOf(
-        "unins",
-        "uninstall",
-        "crashhandler",
-        "crashreport",
-        "unitycrashhandler",
-        "ue4prereq",
-        "vc_redist",
-        "vcredist",
-        "dxsetup",
-        "dotnet",
-        "redist",
-        "setup",
-        "helper",
-        "updater",
-    )
-
-    fun pick(files: Collection<String>, gameTitle: String): String? {
-        val exes = files.filter { it.endsWith(".exe", ignoreCase = true) }
-        if (exes.isEmpty()) return null
-        val titleTokens = gameTitle.lowercase(Locale.ROOT)
-            .split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 3 }
-            .toSet()
-
-        return exes.minWithOrNull(
-            compareBy<String>(
-                { path ->
-                    val name = path.substringAfterLast('/').lowercase(Locale.ROOT)
-                    if (IGNORED_PATTERNS.any { it in name }) 1 else 0
-                },
-                { path -> path.count { it == '/' } },
-                { path ->
-                    val stem = path.substringAfterLast('/').substringBeforeLast('.').lowercase(Locale.ROOT)
-                    if (titleTokens.any { it in stem }) 0 else 1
-                },
-                { it.length },
-                { it.lowercase(Locale.ROOT) },
-            ),
-        )
     }
 }

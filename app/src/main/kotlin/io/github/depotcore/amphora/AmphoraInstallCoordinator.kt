@@ -9,16 +9,16 @@ import build.amphora.plugin.InstallState
 import build.amphora.plugin.PluginError
 import build.amphora.plugin.PluginException
 import build.amphora.plugin.pluginError
-import io.github.depotcore.steam.DepotDownloadHandle
-import io.github.depotcore.steam.DepotDownloadListener
-import io.github.depotcore.steam.DepotDownloadProgress
-import io.github.depotcore.steam.DepotDownloadResult
-import io.github.depotcore.steam.DepotDownloadStatus
-import io.github.depotcore.steam.DepotFileSink
-import io.github.depotcore.steam.SteamBranchSpec
-import io.github.depotcore.steam.SteamDepotDownloader
-import io.github.depotcore.steam.SteamException
-import io.github.depotcore.steam.SteamGameRecord
+import io.github.depotcore.core.DepotDownloadHandle
+import io.github.depotcore.core.DepotDownloadListener
+import io.github.depotcore.core.DepotDownloadProgress
+import io.github.depotcore.core.DepotDownloadResult
+import io.github.depotcore.core.DepotDownloadStatus
+import io.github.depotcore.core.DepotFileSink
+import io.github.depotcore.core.SteamBranchSpec
+import io.github.depotcore.core.SteamDepotDownloader
+import io.github.depotcore.core.SteamException
+import io.github.depotcore.core.SteamGameRecord
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 

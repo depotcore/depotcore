@@ -4,8 +4,8 @@ import build.amphora.plugin.InstallResult
 import build.amphora.plugin.InstallState
 import build.amphora.plugin.LaunchTargetSpec
 import build.amphora.plugin.PluginError
-import io.github.depotcore.steam.ChunkCheckpointStore
-import io.github.depotcore.steam.FileChunkCheckpointStore
+import io.github.depotcore.core.ChunkCheckpointStore
+import io.github.depotcore.core.FileChunkCheckpointStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File

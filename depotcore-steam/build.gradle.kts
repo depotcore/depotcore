@@ -4,7 +4,7 @@ plugins {
 }
 
 group = System.getenv("GROUP")?.takeIf { it.isNotBlank() } ?: "io.github.depotcore"
-version = System.getenv("VERSION")?.takeIf { it.isNotBlank() } ?: "0.1.0"
+version = System.getenv("VERSION")?.takeIf { it.isNotBlank() } ?: "0.2.0"
 
 android {
     namespace = "io.github.depotcore.steam"
@@ -43,6 +43,8 @@ android {
 }
 
 dependencies {
+    api(project(":depotcore-core"))
+
     // Steam CM / Authentication / PICS / Content / DepotManifest (MIT)
     implementation("in.dragonbra:javasteam:1.8.0")
     // JavaSteam declares protobuf-java, coroutines & okhttp at runtime scope; expose for compile classpath
@@ -51,15 +53,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.3.2")
     // Upstream BouncyCastle JCA provider (appended after removing Android's stripped "BC")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
-    // Pure Java LZMA for Valve VZ chunks
-    implementation("org.tukaani:xz:1.10")
-    // 16 KB page-aligned native Zstd AAR (NDK r29) for Valve VSZ chunks
-    implementation("com.github.luben:zstd-jni:1.5.7-16@aar")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
-    // Desktop JNI jar for JVM unit tests exercising Zstd chunk decompression
-    testImplementation("com.github.luben:zstd-jni:1.5.7-16")
 }
 
 afterEvaluate {
@@ -68,7 +64,7 @@ afterEvaluate {
             create<MavenPublication>("release") {
                 from(components["release"])
                 groupId = project.group.toString()
-                artifactId = "steam-sdk"
+                artifactId = "depotcore-steam"
                 version = project.version.toString()
             }
         }

@@ -1,0 +1,359 @@
+package io.github.depotcore.steam
+
+import com.sun.net.httpserver.HttpServer
+import `in`.dragonbra.javasteam.types.DepotManifest
+import `in`.dragonbra.javasteam.types.KeyValue
+import `in`.dragonbra.javasteam.util.Adler32
+import io.github.depotcore.core.SteamChunkCodec
+import io.github.depotcore.core.SteamLaunchResolver
+import io.github.depotcore.core.SteamManifestCache
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
+import java.net.InetSocketAddress
+import java.util.Base64
+
+class SteamLayerTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Test
+    fun pureCoreAdler32MatchesJavaSteamBitForBit() {
+        val samples = listOf(
+            ByteArray(0),
+            "hello steam".toByteArray(Charsets.UTF_8),
+            ByteArray(16_384) { (it * 31 + 7).toByte() },
+        )
+        for (sample in samples) {
+            assertEquals(Adler32.calculate(sample), SteamChunkCodec.adler32(sample))
+        }
+    }
+
+    @Test
+    fun appInfoParserHandlesDepotsDlcDepotFromAppLaunchAndArtwork() {
+        val mainVdf = """
+            "appinfo"
+            {
+                "common"
+                {
+                    "name" "Hollow Knight"
+                    "type" "Game"
+                    "oslist" "windows,macos,linux"
+                    "developer" "Team Cherry"
+                    "icon" "iconhash123"
+                    "library_assets_full"
+                    {
+                        "library_header"
+                        {
+                            "image2x"
+                            {
+                                "schinese" "abc123/header_schinese_2x.jpg"
+                                "english" "def456/header_2x.jpg"
+                            }
+                        }
+                        "library_hero"
+                        {
+                            "image"
+                            {
+                                "english" "hero789/library_hero.jpg"
+                            }
+                        }
+                    }
+                }
+                "extended"
+                {
+                    "publisher" "Team Cherry"
+                    "listofdlc" "3675210,3675211"
+                }
+                "config"
+                {
+                    "launch"
+                    {
+                        "0"
+                        {
+                            "executable" "bin\\hollow_knight.exe"
+                            "workingdir" "bin"
+                            "arguments" "-windowed --lang=zh"
+                            "type" "default"
+                            "config" { "oslist" "windows" "osarch" "64" }
+                        }
+                        "1"
+                        {
+                            "executable" "hollow_knight_32.exe"
+                            "type" "option1"
+                            "config" { "oslist" "windows" "osarch" "32" }
+                        }
+                        "2"
+                        {
+                            "executable" "hollow_knight.sh"
+                            "config" { "oslist" "linux" }
+                        }
+                    }
+                }
+                "depots"
+                {
+                    "367521"
+                    {
+                        "config" { "oslist" "windows" }
+                        "manifests"
+                        {
+                            "public" { "gid" "1111" "size" "2000" "download" "1000" }
+                            "beta" { "gid" "2222" "size" "2100" "download" "1050" }
+                        }
+                    }
+                    "367522"
+                    {
+                        "config" { "oslist" "linux" }
+                        "manifests" { "public" { "gid" "3333" "size" "2000" } }
+                    }
+                    "367523"
+                    {
+                        "dlcappid" "3675210"
+                        "config" { "oslist" "windows" }
+                        "manifests" { "public" { "gid" "9001" "size" "500" } }
+                    }
+                    "367524"
+                    {
+                        "dlcappid" "3675211"
+                        "config" { "oslist" "windows" }
+                        "manifests" { "public" { "gid" "9002" "size" "600" } }
+                    }
+                    "367525"
+                    {
+                        "depotfromapp" "999999"
+                        "config" { "oslist" "windows" }
+                    }
+                    "228988"
+                    {
+                        "sharedinstall" "1"
+                        "config" { "oslist" "windows" }
+                        "manifests" { "public" { "gid" "777" "size" "100" } }
+                    }
+                    "branches"
+                    {
+                        "public" { "buildid" "100" "timeupdated" "1700000000" }
+                        "beta" { "buildid" "101" "description" "Public Beta" }
+                        "secret" { "buildid" "102" "pwdrequired" "1" }
+                    }
+                }
+            }
+        """.trimIndent()
+
+        val parentVdf = """
+            "appinfo"
+            {
+                "depots"
+                {
+                    "367525"
+                    {
+                        "config" { "oslist" "windows" }
+                        "manifests" { "public" { "gid" "5555" "size" "3000" "download" "1500" } }
+                    }
+                }
+            }
+        """.trimIndent()
+
+        val mainKv = KeyValue.loadFromString(mainVdf)!!
+        val parentKv = KeyValue.loadFromString(parentVdf)!!
+        assertEquals(setOf(999999), SteamAppInfoParser.collectDepotFromApps(mainKv["depots"]))
+
+        val parsed = SteamAppInfoParser.parseAppInfo(
+            appId = 367520,
+            changeNumber = 42,
+            root = mainKv,
+            ownedAppIds = setOf(367520, 3675210),
+            ownedDepotIds = emptySet(),
+            preferredLanguage = "schinese",
+            externalDepotsByApp = mapOf(999999 to parentKv["depots"]),
+        )!!
+
+        assertEquals("Hollow Knight", parsed.title)
+        assertEquals("Team Cherry", parsed.developer)
+        assertTrue(parsed.owned)
+        assertTrue(parsed.hasWindowsSupport)
+        assertNull(parsed.unsupportedAntiCheat)
+
+        assertEquals(listOf("public", "beta"), parsed.branches.map { it.name })
+        val pub = parsed.defaultBranch!!
+        assertEquals("public", pub.name)
+        assertTrue(pub.isDefault)
+        assertEquals(setOf(367521, 367523, 367525), pub.depots.map { it.depotId }.toSet())
+        assertEquals(5500L, pub.sizeBytes)
+        assertEquals(999999, pub.depots.first { it.depotId == 367525 }.sourceAppId)
+
+        val parsedManifests = SteamLaunchResolver.parseInstalledManifests(pub.buildToken)
+        assertEquals(mapOf(367521 to 1111L, 367523 to 9001L, 367525 to 5555L), parsedManifests)
+
+        assertEquals(2, parsed.launchEntries.size)
+        assertEquals("bin/hollow_knight.exe", parsed.launchEntries[0].exeRelPath)
+        assertEquals("bin", parsed.launchEntries[0].workingDirRel)
+        assertEquals(listOf("-windowed", "--lang=zh"), parsed.launchEntries[0].args)
+        assertEquals("hollow_knight_32.exe", parsed.launchEntries[1].exeRelPath)
+
+        assertTrue(parsed.artwork.coverCandidates.first().endsWith("/367520/abc123/header_schinese_2x.jpg"))
+        assertTrue(parsed.artwork.heroCandidates.first().endsWith("/367520/hero789/library_hero.jpg"))
+        assertTrue(parsed.artwork.iconCandidates.first().endsWith("/367520/iconhash123.jpg"))
+    }
+
+    @Test
+    fun appInfoParserFiltersMutuallyExclusiveOsArchAndStrictlyChecksDlc() {
+        val dualArchVdf = """
+            "appinfo"
+            {
+                "common" { "name" "Dual Arch Game" "type" "Game" "oslist" "windows" }
+                "depots"
+                {
+                    "101" { "config" { "oslist" "windows" } "manifests" { "public" { "gid" "1" "size" "1000" } } }
+                    "102" { "config" { "oslist" "windows" "osarch" "32" } "manifests" { "public" { "gid" "2" "size" "500" } } }
+                    "103" { "config" { "oslist" "windows" "osarch" "64" } "manifests" { "public" { "gid" "3" "size" "700" } } }
+                    "104" { "dlcappid" "999" "config" { "oslist" "windows" } "manifests" { "public" { "gid" "4" "size" "900" } } }
+                    "branches" { "public" { "buildid" "10" } }
+                }
+            }
+        """.trimIndent()
+        val dualParsed = SteamAppInfoParser.parseAppInfo(
+            appId = 100,
+            changeNumber = 1,
+            root = KeyValue.loadFromString(dualArchVdf)!!,
+            ownedAppIds = emptySet(),
+            ownedDepotIds = emptySet(),
+        )!!
+        assertEquals(setOf(101, 103), dualParsed.defaultBranch!!.depots.map { it.depotId }.toSet())
+        assertEquals(1700L, dualParsed.defaultBranch!!.sizeBytes)
+
+        val legacy32Vdf = """
+            "appinfo"
+            {
+                "common" { "name" "Legacy 32" "type" "Game" "oslist" "windows" }
+                "depots"
+                {
+                    "201" { "config" { "oslist" "windows" "osarch" "32" } "manifests" { "public" { "gid" "1" "size" "800" } } }
+                    "branches" { "public" { "buildid" "1" } }
+                }
+            }
+        """.trimIndent()
+        val legacyParsed = SteamAppInfoParser.parseAppInfo(
+            appId = 200,
+            changeNumber = 1,
+            root = KeyValue.loadFromString(legacy32Vdf)!!,
+            ownedAppIds = setOf(200),
+            ownedDepotIds = emptySet(),
+        )!!
+        assertEquals(listOf(201), legacyParsed.defaultBranch!!.depots.map { it.depotId })
+    }
+
+    @Test
+    fun picsCachePersistsAndReloadsVdfAcrossRestarts() {
+        val dir = tmp.newFolder("pics-cache")
+        val kv = KeyValue.loadFromString(
+            """
+            "appinfo" { "common" { "name" "Portal 2" "type" "Game" } }
+            """.trimIndent(),
+        )!!
+        val writer = SteamPicsCache(dir)
+        writer.putAll(mapOf(620 to (999123 to kv)))
+
+        val reader = SteamPicsCache(dir)
+        val loaded = reader.get(620)
+        assertNotNull(loaded)
+        assertEquals(999123, loaded!!.first)
+        assertEquals("Portal 2", loaded.second["common"]["name"].asString())
+        assertEquals(mapOf(620 to 999123), reader.cachedChangeNumbers())
+    }
+
+    @Test
+    fun manifestCacheRoundTripsSerializedDepotManifestAndRejectsMismatch() {
+        SteamCryptoInit.ensureInitialized()
+        val dir = tmp.newFolder("manifest-cache")
+        val cache = SteamManifestCache(dir)
+        val manifest = DepotManifest().apply {
+            depotID = 588431
+            manifestGID = 3728416975799074482L
+            totalUncompressedSize = 772437031L
+            files = ArrayList()
+        }
+        val raw = ByteArrayOutputStream().also { manifest.serialize(it) }.toByteArray()
+
+        assertTrue(cache.save(588431, 3728416975799074482L, raw))
+        val loaded = JavaSteamDepotSource.decodeCachedManifest(cache, 588431, 3728416975799074482L)
+        assertNotNull(loaded)
+        assertEquals(588431, loaded!!.depotID)
+        assertEquals(3728416975799074482L, loaded.manifestGID)
+        assertEquals(772437031L, loaded.totalUncompressedSize)
+
+        assertTrue(cache.save(588431, 99L, raw))
+        assertNull(JavaSteamDepotSource.decodeCachedManifest(cache, 588431, 99L))
+        assertNull(cache.load(588431, 99L))
+    }
+
+    @Test
+    fun jwtExtractionAndCredentialsJsonRoundTrip() {
+        val payloadJson = """{"sub":"76561198012345678","jti":"9876543210"}"""
+        val b64 = Base64.getUrlEncoder().withoutPadding().encodeToString(payloadJson.toByteArray(Charsets.UTF_8))
+        val fakeJwt = "eyJhbGciOiJFZERTQSJ9.$b64.c2ln"
+        assertEquals(76561198012345678L, SteamSessionManager.extractJwtSteamId(fakeJwt))
+        assertEquals(9876543210L, SteamSessionManager.extractJwtTokenId(fakeJwt))
+
+        val creds = SteamCredentials("gordon", 76561198012345678L, fakeJwt, "guard1", 42, "Gordon Freeman")
+        val roundTripped = AndroidKeystoreCredentialVault.parseJson(AndroidKeystoreCredentialVault.toJson(creds))
+        assertEquals(creds, roundTripped)
+        assertEquals("Gordon Freeman", roundTripped?.displayName)
+    }
+
+    @Test
+    fun storeHttpClientParsesSearchFeaturedAndStreamsArtwork() {
+        val searchHits = SteamStoreHttpClient.parseStoreSearchJson(
+            """
+            {"items":[
+              {"id":620,"name":"Portal 2","platforms":{"windows":true},"price":{"currency":"USD","final":999},"tiny_image":"https://cdn/620.jpg"},
+              {"id":440,"name":"Team Fortress 2","platforms":{"windows":true}}
+            ]}
+            """.trimIndent(),
+        )
+        assertEquals(2, searchHits.size)
+        assertEquals("USD 9.99", searchHits[0].priceDisplay)
+        assertFalse(searchHits[0].isFree)
+        assertTrue(searchHits[1].isFree)
+
+        val featured = SteamStoreHttpClient.parseFeaturedCategoriesJson(
+            """
+            {"top_sellers":{"items":[
+              {"id":1091500,"name":"Cyberpunk 2077","windows_available":true,"final_price":5999,"currency":"USD","header_image":"https://cdn/cp.jpg"}
+            ]}}
+            """.trimIndent(),
+            "top_sellers",
+        )
+        assertEquals(1, featured.size)
+        assertEquals(1091500, featured[0].appId)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val fakePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        server.createContext("/cover.png") { ex ->
+            ex.sendResponseHeaders(200, fakePng.size.toLong())
+            ex.responseBody.use { it.write(fakePng) }
+        }
+        server.start()
+        try {
+            val client = SteamStoreHttpClient("http://127.0.0.1:${server.address.port}")
+            val out = ByteArrayOutputStream()
+            val ok = client.streamArtwork(
+                listOf(
+                    "http://127.0.0.1:${server.address.port}/missing.png",
+                    "http://127.0.0.1:${server.address.port}/cover.png",
+                ),
+                out,
+            )
+            assertTrue(ok)
+            assertArrayEquals(fakePng, out.toByteArray())
+        } finally {
+            server.stop(0)
+        }
+    }
+}

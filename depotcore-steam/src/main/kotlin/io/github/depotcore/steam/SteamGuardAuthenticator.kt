@@ -2,27 +2,6 @@ package io.github.depotcore.steam
 
 import java.util.concurrent.CompletableFuture
 
-/** Normalized error classification returned by `:steam-sdk` APIs. */
-enum class SteamErrorCode {
-    AUTH_REQUIRED,
-    ACCESS_DENIED,
-    NOT_FOUND,
-    UNSUPPORTED,
-    NETWORK,
-    STORAGE_FULL,
-    CORRUPT,
-    IO,
-    UNKNOWN,
-}
-
-/** Checked-free SDK exception carrying a machine-readable [SteamErrorCode] and retry hint. */
-class SteamException(
-    val code: SteamErrorCode,
-    override val message: String,
-    val retryable: Boolean = false,
-    cause: Throwable? = null,
-) : RuntimeException(message, cause)
-
 /**
  * Interactive Steam Guard challenge callback for password-based logins.
  * Decouples callers from JavaSteam's internal `IAuthenticator` type.

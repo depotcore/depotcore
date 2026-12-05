@@ -10,13 +10,13 @@ import build.amphora.plugin.PluginError
 import build.amphora.plugin.PluginException
 import build.amphora.plugin.SourceGame
 import build.amphora.plugin.pluginError
-import io.github.depotcore.steam.DepotDownloadProgress
-import io.github.depotcore.steam.DepotDownloadStatus
-import io.github.depotcore.steam.SteamBranchSpec
-import io.github.depotcore.steam.SteamErrorCode
-import io.github.depotcore.steam.SteamException
-import io.github.depotcore.steam.SteamGameRecord
-import io.github.depotcore.steam.SteamLaunchTarget
+import io.github.depotcore.core.DepotDownloadProgress
+import io.github.depotcore.core.DepotDownloadStatus
+import io.github.depotcore.core.SteamBranchSpec
+import io.github.depotcore.core.SteamErrorCode
+import io.github.depotcore.core.SteamException
+import io.github.depotcore.core.SteamGameRecord
+import io.github.depotcore.core.SteamLaunchTarget
 
 /** Maps `:steam-sdk` domain models and exceptions onto Amphora Plugin Protocol v1.0 Parcelables. */
 internal object SteamPluginMappers {

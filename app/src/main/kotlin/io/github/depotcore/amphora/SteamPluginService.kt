@@ -18,13 +18,13 @@ import build.amphora.plugin.PluginException
 import build.amphora.plugin.PluginInfo
 import build.amphora.plugin.SourceGame
 import build.amphora.plugin.pluginError
+import io.github.depotcore.core.SteamDepotDownloader
+import io.github.depotcore.core.SteamException
+import io.github.depotcore.core.SteamGameRecord
+import io.github.depotcore.core.SteamManifestCache
 import io.github.depotcore.steam.AndroidKeystoreCredentialVault
 import io.github.depotcore.steam.JavaSteamDepotSource
 import io.github.depotcore.steam.SteamCatalogRepository
-import io.github.depotcore.steam.SteamDepotDownloader
-import io.github.depotcore.steam.SteamException
-import io.github.depotcore.steam.SteamGameRecord
-import io.github.depotcore.steam.SteamManifestCache
 import io.github.depotcore.steam.SteamSessionManager
 import io.github.depotcore.steam.SteamStoreHttpClient
 import java.io.File

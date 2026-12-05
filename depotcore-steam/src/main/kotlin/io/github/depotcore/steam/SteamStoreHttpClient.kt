@@ -1,5 +1,6 @@
 package io.github.depotcore.steam
 
+import io.github.depotcore.core.StoreItemHit
 import org.json.JSONObject
 import java.io.IOException
 import java.io.OutputStream

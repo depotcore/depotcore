@@ -7,51 +7,25 @@ import `in`.dragonbra.javasteam.steam.cdn.Server
 import `in`.dragonbra.javasteam.types.ChunkData
 import `in`.dragonbra.javasteam.types.DepotManifest
 import `in`.dragonbra.javasteam.util.SteamKitWebRequestException
+import io.github.depotcore.core.DepotChunkSpec
+import io.github.depotcore.core.DepotDownloadPlan
+import io.github.depotcore.core.DepotFilePlan
+import io.github.depotcore.core.SteamChunkCodec
+import io.github.depotcore.core.SteamDepotSource
+import io.github.depotcore.core.SteamDepotSpec
+import io.github.depotcore.core.SteamErrorCode
+import io.github.depotcore.core.SteamException
+import io.github.depotcore.core.SteamLaunchResolver
+import io.github.depotcore.core.SteamManifestCache
 import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Pure Kotlin chunk descriptor decoupled from JavaSteam's internal `ChunkData`. */
-data class DepotChunkSpec(
-    val chunkIdSha1: ByteArray,
-    val checksumAdler32: Int,
-    val offset: Long,
-    val compressedLength: Int,
-    val uncompressedLength: Int,
-) {
-    internal fun toJavaSteamChunk(): ChunkData =
-        ChunkData(chunkIdSha1, checksumAdler32, offset, compressedLength, uncompressedLength)
-}
-
-/** Resolved manifest file plan ready to be materialized through a [DepotFileSink]. */
-data class DepotFilePlan(
-    val relPath: String,
-    val isDirectory: Boolean,
-    val isSymlink: Boolean,
-    val totalSize: Long,
-    val sha1Hash: ByteArray,
-    val chunks: List<DepotChunkSpec>,
-)
-
-/** Resolved manifest & depot decryption context for a single Steam depot. */
-data class DepotDownloadPlan(
-    val depotId: Int,
-    val sourceAppId: Int,
-    val manifestGid: Long,
-    val depotKey: ByteArray,
-    val totalUncompressedSize: Long,
-    val files: List<DepotFilePlan>,
-)
-
-/** Abstraction over Steam CM + CDN manifest/chunk retrieval for deterministic JVM unit testing. */
-interface SteamDepotSource {
-    fun resolveDepotPlan(depot: SteamDepotSpec, branchName: String): DepotDownloadPlan
-    fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec): ByteArray
-    fun beginDownload() {}
-    fun endDownload() {}
-}
+private fun DepotChunkSpec.toJavaSteamChunk(): ChunkData =
+    ChunkData(chunkIdSha1, checksumAdler32, offset, compressedLength, uncompressedLength)
 
 /**
  * Production Steam CM + CDN implementation built on JavaSteam 1.8.0.
@@ -172,7 +146,7 @@ class JavaSteamDepotSource(
 
                     // Persist the still-encrypted form before mutating names; a later install can
                     // then skip both the CM MRC and the CDN manifest GET.
-                    manifestCache?.save(depot.depotId, depot.manifestGid, manifest)
+                    saveCachedManifest(depot.depotId, depot.manifestGid, manifest)
                     if (manifest.filenamesEncrypted && !manifest.decryptFilenames(depotKey)) {
                         throw IOException("Failed to decrypt manifest filenames for depot ${depot.depotId}")
                     }
@@ -210,14 +184,20 @@ class JavaSteamDepotSource(
         )
     }
 
-    private fun loadCachedManifest(depot: SteamDepotSpec, depotKey: ByteArray): DepotManifest? {
-        val cached = manifestCache?.load(depot.depotId, depot.manifestGid) ?: return null
-        if (!manifestMatches(depot, cached)) {
-            manifestCache.remove(depot.depotId, depot.manifestGid)
-            return null
+    private fun saveCachedManifest(depotId: Int, manifestGid: Long, manifest: DepotManifest) {
+        val cache = manifestCache ?: return
+        runCatching {
+            val out = ByteArrayOutputStream()
+            manifest.serialize(out)
+            cache.save(depotId, manifestGid, out.toByteArray())
         }
+    }
+
+    private fun loadCachedManifest(depot: SteamDepotSpec, depotKey: ByteArray): DepotManifest? {
+        val cache = manifestCache ?: return null
+        val cached = decodeCachedManifest(cache, depot.depotId, depot.manifestGid) ?: return null
         if (cached.filenamesEncrypted && !cached.decryptFilenames(depotKey)) {
-            manifestCache.remove(depot.depotId, depot.manifestGid)
+            cache.remove(depot.depotId, depot.manifestGid)
             Log.w(TAG, "Discarding cached manifest ${depot.depotId}/${depot.manifestGid}: filename decrypt failed")
             return null
         }
@@ -225,13 +205,10 @@ class JavaSteamDepotSource(
         return cached
     }
 
-    private fun manifestMatches(depot: SteamDepotSpec, manifest: DepotManifest): Boolean =
-        manifest.depotID == depot.depotId && manifest.manifestGID == depot.manifestGid
-
     private fun buildPlan(depot: SteamDepotSpec, depotKey: ByteArray, manifest: DepotManifest): DepotDownloadPlan {
         val files = ArrayList<DepotFilePlan>(manifest.files.size)
         for (f in manifest.files) {
-            val clean = SteamAppInfoParser.sanitizeRelPath(f.fileName) ?: continue
+            val clean = SteamLaunchResolver.sanitizeRelPath(f.fileName) ?: continue
             val isDir = f.flags.contains(EDepotFileFlag.Directory)
             val isSym = f.flags.contains(EDepotFileFlag.Symlink) || !f.linkTarget.isNullOrEmpty()
             files += DepotFilePlan(
@@ -574,6 +551,16 @@ class JavaSteamDepotSource(
     }
 
     companion object {
+        internal fun decodeCachedManifest(cache: SteamManifestCache, depotId: Int, manifestGid: Long): DepotManifest? {
+            val raw = cache.load(depotId, manifestGid) ?: return null
+            val manifest = runCatching { DepotManifest.deserialize(raw.bytes) }.getOrNull()
+            if (manifest == null || manifest.depotID != depotId || manifest.manifestGID != manifestGid) {
+                cache.remove(depotId, manifestGid)
+                return null
+            }
+            return manifest
+        }
+
         private const val TAG = "SteamDepotSource"
         private const val CM_TIMEOUT_MS = 45_000L
         private const val MANIFEST_TIMEOUT_MS = 30_000L
