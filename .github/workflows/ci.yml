@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      amphora_plugin_api_version:
+        description: "Optional override for build.amphora:amphora-plugin-api (e.g. 0.3.0-alpha.1)"
+        type: string
+        required: false
 
 jobs:
   verify:
@@ -17,12 +23,22 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Architecture boundary guard
         run: bash tools/check-architecture.sh
-      - name: Spotless, unit tests, lint and release AARs (:depotcore-core, :depotcore-steam)
+      - name: Spotless, unit tests, lint, release AARs, and companion APK
+        env:
+          API_VERSION: ${{ inputs.amphora_plugin_api_version }}
         run: |
-          ./gradlew spotlessCheck \
+          EXTRA=()
+          if [ -n "$API_VERSION" ]; then
+            EXTRA+=("-Pamphora.pluginApiVersion=${API_VERSION}")
+          fi
+          ./gradlew --console=plain spotlessCheck \
             :depotcore-core:testDebugUnitTest \
             :depotcore-steam:testDebugUnitTest \
+            :app:testDebugUnitTest \
             :depotcore-core:lint \
             :depotcore-steam:lint \
+            :app:lint \
             :depotcore-core:assembleRelease \
-            :depotcore-steam:assembleRelease
+            :depotcore-steam:assembleRelease \
+            :app:assembleRelease \
+            "${EXTRA[@]}"

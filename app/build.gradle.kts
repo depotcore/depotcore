@@ -89,9 +89,11 @@ android {
     }
 }
 
+val amphoraPluginApiVersion = providers.gradleProperty("amphora.pluginApiVersion").getOrElse("0.2.0")
+
 dependencies {
     implementation(project(":depotcore-steam"))
-    implementation("build.amphora:amphora-plugin-api:0.2.0")
+    implementation("build.amphora:amphora-plugin-api:$amphoraPluginApiVersion")
     // Lightweight QR matrix generator for Steam QR login UI
     implementation("com.google.zxing:core:3.5.3")
 
