@@ -387,6 +387,16 @@ class SteamSessionManager(
         teardownClient(expected = true)
     }
 
+    /**
+     * Proactively disconnects JavaSteam's CM session before launching an external Windows Steam
+     * client (`dockhost` / `steamclient64.dll`) so the two sessions do not collide with
+     * `LogonSessionReplaced`. Subsequent catalog/download calls will reconnect on demand.
+     */
+    fun disconnectForGameLaunch() {
+        sessionReplacedExternally = false
+        teardownClient(expected = true)
+    }
+
     private fun finalizeInteractiveAuth(poll: AuthPollResult): SteamCredentials {
         val initial = SteamCredentials(
             accountName = poll.accountName,

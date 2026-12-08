@@ -362,6 +362,7 @@ object SteamAppInfoParser {
                 description = desc,
                 type = type,
                 osArch = osArch,
+                launchOptionKey = child.name?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
             )
         }
         return entries.sortedBy { it.first }.map { it.second }

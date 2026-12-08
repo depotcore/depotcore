@@ -40,6 +40,7 @@ data class SteamLaunchEntry(
     val description: String?,
     val type: String?,
     val osArch: String?,
+    val launchOptionKey: Int = 0,
 )
 
 /** Validated launch target matching an actual installed `.exe` inside the game tree. */
