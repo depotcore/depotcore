@@ -32,6 +32,13 @@
     <string name="setup_credentials_required">请输入 Steam 账号名和密码。</string>
     <string name="setup_disclaimer">非官方社区插件。登录凭据仅经 Android Keystore 加密保存在本插件私有空间中，绝不向 Amphora 暴露或经由第三方中转。</string>
     <string name="setup_account_id">SteamID %1$d</string>
+    <string name="setup_runtime_mode_label">游戏启动运行时</string>
+    <string name="setup_mode_online">在线 Steam</string>
+    <string name="setup_mode_offline">离线轻量</string>
+    <string name="setup_mode_direct">直启</string>
+    <string name="setup_mode_online_desc">无头正版 Valve Steam 客户端（dockhost），支持 SteamStub、联机、云存档与成就。首次启动需下载约 60 MB 组件。</string>
+    <string name="setup_mode_offline_desc">轻量离线 Steamworks 加载器（gbe_fork），免联网、低内存、不改动游戏文件。首次启动需下载约 14 MB 组件。</string>
+    <string name="setup_mode_direct_desc">直接启动游戏可执行文件，不加载 Steam 运行时。</string>
     <string name="setup_error_auth">登录失败：%1$s</string>
     <string name="setup_error_rate_limit">Steam 登录请求过于频繁，请稍后再试。</string>
     <string name="setup_error_expired">二维码已过期，请点击刷新二维码重试。</string>

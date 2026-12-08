@@ -203,6 +203,58 @@ class SteamSetupActivity : Activity() {
 
         addDivider(card)
 
+        // Steam runtime mode selector (Headless Online | Offline Lightweight | Direct)
+        val runtimePrefs = SteamPluginService.sharedRuntimePrefs(this)
+        card.addView(fieldLabel(getString(R.string.setup_runtime_mode_label)))
+        val modeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = roundedBox(COLOR_SURFACE_SUNKEN, COLOR_HAIRLINE, radiusDp = 10)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        val modeDesc = TextView(this).apply {
+            setTextColor(COLOR_TEXT_MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(2), dp(8), dp(2), 0)
+        }
+        val modeOptions = listOf(
+            Triple(SteamRuntimeMode.ONLINE_DOCKHOST, R.string.setup_mode_online, R.string.setup_mode_online_desc),
+            Triple(SteamRuntimeMode.OFFLINE_COLDCLIENT, R.string.setup_mode_offline, R.string.setup_mode_offline_desc),
+            Triple(SteamRuntimeMode.DIRECT, R.string.setup_mode_direct, R.string.setup_mode_direct_desc),
+        )
+        val modeButtons = ArrayList<Pair<SteamRuntimeMode, TextView>>()
+        fun updateModeUi(selected: SteamRuntimeMode) {
+            runtimePrefs.mode = selected
+            for ((m, btn) in modeButtons) {
+                val active = m == selected
+                btn.background = if (active) {
+                    roundedBox(COLOR_SURFACE_RAISED, COLOR_HAIRLINE_STRONG, radiusDp = 8)
+                } else {
+                    null
+                }
+                btn.setTextColor(if (active) COLOR_TEXT else COLOR_TEXT_MUTED)
+                btn.typeface = if (active) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
+            }
+            val descRes = modeOptions.first { it.first == selected }.third
+            modeDesc.text = getString(descRes)
+        }
+        for ((mode, labelRes, _) in modeOptions) {
+            val btn = TextView(this).apply {
+                text = getString(labelRes)
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { updateModeUi(mode) }
+            }
+            modeButtons += mode to btn
+            modeBar.addView(btn)
+        }
+        updateModeUi(runtimePrefs.mode)
+        card.addView(modeBar, fullWidthParams())
+        card.addView(modeDesc, fullWidthParams())
+
+        addDivider(card)
+
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL

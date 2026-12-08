@@ -13,6 +13,8 @@ import build.amphora.plugin.GameSourcePluginService
 import build.amphora.plugin.HostInfo
 import build.amphora.plugin.InstallCallback
 import build.amphora.plugin.InstallRequest
+import build.amphora.plugin.LaunchPlan
+import build.amphora.plugin.LaunchPrepareRequest
 import build.amphora.plugin.PluginError
 import build.amphora.plugin.PluginException
 import build.amphora.plugin.PluginInfo
@@ -43,11 +45,13 @@ class SteamPluginService : GameSourcePluginService() {
     override val implVersion: String by lazy {
         packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0"
     }
-    override val capabilities: Int = Capability.CATALOG or Capability.INSTALL or Capability.SEARCH or Capability.FEEDS
+    override val capabilities: Int =
+        Capability.CATALOG or Capability.INSTALL or Capability.SEARCH or Capability.FEEDS or Capability.LAUNCH_PREPARE
 
     private val vault by lazy { sharedVault(applicationContext) }
     private val catalog by lazy { sharedCatalog(applicationContext) }
     private val coordinator by lazy { sharedCoordinator(applicationContext) }
+    private val launchPreparer by lazy { sharedLaunchPreparer(applicationContext) }
 
     @Volatile private var lastHostLocale: String = Locale.getDefault().toLanguageTag()
 
@@ -161,6 +165,19 @@ class SteamPluginService : GameSourcePluginService() {
     override fun onHostDisconnected(callerUid: Int, installId: String) =
         coordinator.onHostDisconnected(callerUid, installId)
 
+    override fun onPrepareLaunch(
+        callerUid: Int,
+        req: LaunchPrepareRequest,
+        runtimeDir: FileBroker,
+        sessionDir: FileBroker,
+    ): LaunchPlan? = translateSdkErrors {
+        launchPreparer.prepare(req, runtimeDir, sessionDir)
+    }
+
+    override fun onSessionEnded(callerUid: Int, sessionId: String, sourceGameId: String) {
+        android.util.Log.i("SteamPluginService", "Session ended: $sessionId (appId=$sourceGameId)")
+    }
+
     private inline fun <T> translateSdkErrors(block: () -> T): T = try {
         block()
     } catch (e: SteamException) {
@@ -201,6 +218,22 @@ class SteamPluginService : GameSourcePluginService() {
         private var sessionManager: SteamSessionManager? = null
         private var catalogRepo: SteamCatalogRepository? = null
         private var installCoordinator: AmphoraInstallCoordinator? = null
+        private var launchPreparerInstance: SteamLaunchPreparer? = null
+
+        internal fun sharedRuntimePrefs(context: Context): SteamRuntimePrefs =
+            SteamRuntimePrefs(context.applicationContext)
+
+        @Synchronized
+        internal fun sharedLaunchPreparer(context: Context): SteamLaunchPreparer {
+            val appCtx = context.applicationContext
+            return launchPreparerInstance ?: SteamLaunchPreparer(
+                prefs = sharedRuntimePrefs(appCtx),
+                provisioner = SteamRuntimeProvisioner(appCtx),
+                vault = sharedVault(appCtx),
+                sessionManager = sharedSessionManager(appCtx),
+                catalog = sharedCatalog(appCtx),
+            ).also { launchPreparerInstance = it }
+        }
 
         internal fun sharedVault(context: Context): AndroidKeystoreCredentialVault =
             AndroidKeystoreCredentialVault(context.applicationContext, VAULT_PREFS, VAULT_KEY_ALIAS)

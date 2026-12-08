@@ -32,6 +32,13 @@
     <string name="setup_credentials_required">Enter both your Steam account name and password.</string>
     <string name="setup_disclaimer">Unofficial community plugin. Credentials are encrypted with Android Keystore inside this plugin only and never leave your device to Amphora.</string>
     <string name="setup_account_id">SteamID %1$d</string>
+    <string name="setup_runtime_mode_label">GAME LAUNCH RUNTIME</string>
+    <string name="setup_mode_online">Online Steam</string>
+    <string name="setup_mode_offline">Offline Lite</string>
+    <string name="setup_mode_direct">Direct</string>
+    <string name="setup_mode_online_desc">Headless genuine Valve Steam client (dockhost). Supports SteamStub, online play, cloud &amp; achievements. Downloads ~60 MB on first launch.</string>
+    <string name="setup_mode_offline_desc">Lightweight offline Steamworks loader (gbe_fork). No network needed, low RAM, zero game file changes. Downloads ~14 MB on first launch.</string>
+    <string name="setup_mode_direct_desc">Launch the game executable directly without Steam runtime integration.</string>
     <string name="setup_error_auth">Sign-in failed: %1$s</string>
     <string name="setup_error_rate_limit">Steam rate-limited sign-in attempts. Please try again later.</string>
     <string name="setup_error_expired">QR code expired. Tap Refresh QR to generate a new one.</string>

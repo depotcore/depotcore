@@ -96,6 +96,9 @@ dependencies {
     implementation("build.amphora:amphora-plugin-api:$amphoraPluginApiVersion")
     // Lightweight QR matrix generator for Steam QR login UI
     implementation("com.google.zxing:core:3.5.3")
+    // On-device 7z extraction for the optional offline ColdClientLoader runtime pack (:app only)
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.tukaani:xz:1.10")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
