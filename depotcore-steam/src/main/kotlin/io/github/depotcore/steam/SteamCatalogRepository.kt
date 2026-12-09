@@ -43,6 +43,7 @@ class SteamCatalogRepository(
     private val lock = Any()
     private var lastSyncAccount: String? = null
     private var lastSyncAtMs: Long = 0L
+    private var lastLibraryLanguage: String? = null
     private var entitlementsHydratedForAccount: String? = null
     private var ownedAppIds: Set<Int> = emptySet()
     private var ownedDepotIds: Set<Int> = emptySet()
@@ -55,6 +56,7 @@ class SteamCatalogRepository(
     fun invalidate(clearDiskPicsCache: Boolean = false) = synchronized(lock) {
         lastSyncAccount = null
         lastSyncAtMs = 0L
+        lastLibraryLanguage = null
         entitlementsHydratedForAccount = null
         ownedAppIds = emptySet()
         ownedDepotIds = emptySet()
@@ -68,21 +70,25 @@ class SteamCatalogRepository(
 
     fun getLibrary(forceRefresh: Boolean, localeTag: String): List<SteamGameRecord> {
         val session = sessionManager.ensureLoggedIn()
+        val preferredLang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
         val now = System.currentTimeMillis()
         synchronized(lock) {
-            if (!forceRefresh &&
+            val cacheFresh = !forceRefresh &&
                 lastSyncAccount == session.credentials.accountName &&
                 cachedLibrary.isNotEmpty() &&
                 (now - lastSyncAtMs < LIBRARY_TTL_MS || sessionManager.hasActiveDownloads())
-            ) {
-                return cachedLibrary.toList()
-            }
-            if (sessionManager.hasActiveDownloads() && cachedLibrary.isNotEmpty()) {
+            val busyWithCache = sessionManager.hasActiveDownloads() && cachedLibrary.isNotEmpty()
+            if (cacheFresh || busyWithCache) {
+                if (lastLibraryLanguage == preferredLang) {
+                    return cachedLibrary.toList()
+                }
+                if (rawAppInfo.isNotEmpty() && ownedAppIds.isNotEmpty()) {
+                    return rebuildLibraryLocked(preferredLang)
+                }
                 return cachedLibrary.toList()
             }
         }
 
-        val preferredLang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
         val (hints, allOwnedApps, pkgDepots) = hydrateEntitlements(session, force = true)
 
         // Warm in-memory map from persistent disk PICS cache first, then fetch missing apps in batches.
@@ -111,40 +117,49 @@ class SteamCatalogRepository(
             fetchAndCacheAppInfo(session, missingRefs)
         }
 
-        val built = ArrayList<SteamGameRecord>()
-        synchronized(lock) {
-            val externalDepots = rawAppInfo.mapValues { it.value.second["depots"] }
-            for (appId in allOwnedApps) {
-                val pair = rawAppInfo[appId] ?: continue
-                val hint = hints[appId]
-                val rec = SteamAppInfoParser.parseAppInfo(
-                    appId = appId,
-                    changeNumber = pair.first,
-                    root = pair.second,
-                    ownedAppIds = allOwnedApps,
-                    ownedDepotIds = pkgDepots,
-                    preferredLanguage = preferredLang,
-                    externalDepotsByApp = externalDepots,
-                    fallbackTitle = hint?.name,
-                    fallbackIconHash = hint?.iconHash,
-                    lastPlayedEpochSec = hint?.lastPlayedEpochSec ?: 0L,
-                    playtimeMinutes = hint?.playtimeMinutes ?: 0,
-                ) ?: continue
-                built += rec
-            }
-            built.sortWith(
-                compareByDescending<SteamGameRecord> { it.lastPlayedEpochSec }
-                    .thenBy { it.title.lowercase(Locale.ROOT) },
-            )
-            cachedLibrary.clear()
-            cachedLibrary.addAll(built)
-            for (g in built) {
-                knownGames[g.appId] = g
-                parsedLanguageByApp[g.appId] = preferredLang
-            }
+        return synchronized(lock) {
+            ownedHintsByApp = hints
+            ownedAppIds = allOwnedApps
+            ownedDepotIds = pkgDepots
+            val built = rebuildLibraryLocked(preferredLang)
             lastSyncAccount = session.credentials.accountName
             lastSyncAtMs = System.currentTimeMillis()
+            built
         }
+    }
+
+    private fun rebuildLibraryLocked(preferredLang: String): List<SteamGameRecord> {
+        val built = ArrayList<SteamGameRecord>()
+        val externalDepots = rawAppInfo.mapValues { it.value.second["depots"] }
+        for (appId in ownedAppIds) {
+            val pair = rawAppInfo[appId] ?: continue
+            val hint = ownedHintsByApp[appId]
+            val rec = SteamAppInfoParser.parseAppInfo(
+                appId = appId,
+                changeNumber = pair.first,
+                root = pair.second,
+                ownedAppIds = ownedAppIds,
+                ownedDepotIds = ownedDepotIds,
+                preferredLanguage = preferredLang,
+                externalDepotsByApp = externalDepots,
+                fallbackTitle = hint?.name,
+                fallbackIconHash = hint?.iconHash,
+                lastPlayedEpochSec = hint?.lastPlayedEpochSec ?: 0L,
+                playtimeMinutes = hint?.playtimeMinutes ?: 0,
+            ) ?: continue
+            built += rec
+        }
+        built.sortWith(
+            compareByDescending<SteamGameRecord> { it.lastPlayedEpochSec }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
+        cachedLibrary.clear()
+        cachedLibrary.addAll(built)
+        for (g in built) {
+            knownGames[g.appId] = g
+            parsedLanguageByApp[g.appId] = preferredLang
+        }
+        lastLibraryLanguage = preferredLang
         return built
     }
 

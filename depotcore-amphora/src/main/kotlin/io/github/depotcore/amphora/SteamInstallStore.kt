@@ -33,6 +33,7 @@ data class StoredSteamInstall(
     val filesTotal: Int = 0,
     val resultTargets: List<StoredLaunchTarget> = emptyList(),
     val resultSizeBytes: Long = 0L,
+    val ownedDlcIds: Set<Int> = emptySet(),
     val errorCode: Int? = null,
     val errorUserMessage: String? = null,
     val errorDebugMessage: String? = null,
@@ -148,6 +149,19 @@ class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.
         null
     }
 
+    /**
+     * Looks up the persisted entitled/installed DLC app IDs for the most recent completed install of
+     * `(callerUid, appId)`, enabling offline launch preparation after process restarts.
+     */
+    fun findOwnedDlcIds(callerUid: Int, appId: Int): Set<Int> = synchronized(lock) {
+        val latest = records.values.reversed().firstOrNull {
+            it.callerUid == callerUid &&
+                it.appId == appId &&
+                it.status == InstallState.STATUS_DONE
+        }
+        latest?.ownedDlcIds.orEmpty()
+    }
+
     private fun loadFromDisk() {
         if (!file.isFile) return
         runCatching {
@@ -213,6 +227,11 @@ class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.
             )
         }
         put("resultTargets", targets)
+        if (r.ownedDlcIds.isNotEmpty()) {
+            val dlcArr = JSONArray()
+            r.ownedDlcIds.filter { it > 0 }.sorted().forEach { dlcArr.put(it) }
+            put("ownedDlcIds", dlcArr)
+        }
         r.errorCode?.let { put("errorCode", it) }
         r.errorUserMessage?.let { put("errorUserMessage", it) }
         r.errorDebugMessage?.let { put("errorDebugMessage", it) }
@@ -243,6 +262,14 @@ class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.
                 )
             }
         }
+        val dlcArr = o.optJSONArray("ownedDlcIds")
+        val ownedDlcIds = LinkedHashSet<Int>()
+        if (dlcArr != null) {
+            for (i in 0 until dlcArr.length()) {
+                val id = dlcArr.optInt(i, 0)
+                if (id > 0) ownedDlcIds += id
+            }
+        }
         return StoredSteamInstall(
             callerUid = o.optInt("callerUid", -1),
             installId = installId,
@@ -263,6 +290,7 @@ class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.
             filesTotal = o.optInt("filesTotal", 0),
             resultTargets = targets,
             resultSizeBytes = o.optLong("resultSizeBytes", 0L),
+            ownedDlcIds = ownedDlcIds,
             errorCode = if (o.has("errorCode")) o.optInt("errorCode") else null,
             errorUserMessage = o.optString("errorUserMessage", "").takeIf { it.isNotEmpty() },
             errorDebugMessage = o.optString("errorDebugMessage", "").takeIf { it.isNotEmpty() },

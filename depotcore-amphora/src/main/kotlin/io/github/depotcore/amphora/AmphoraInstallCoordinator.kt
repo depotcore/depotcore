@@ -60,6 +60,9 @@ class AmphoraInstallCoordinator(
     fun findInstalledBinaryArch(callerUid: Int, appId: Int, exeRelPath: String? = null): SteamBinaryArch? =
         store.findBinaryArch(callerUid, appId, exeRelPath)
 
+    /** Looks up the persisted entitled/installed DLC IDs recorded for a completed install of `(callerUid, appId)`. */
+    fun findInstalledOwnedDlcIds(callerUid: Int, appId: Int): Set<Int> = store.findOwnedDlcIds(callerUid, appId)
+
     fun start(
         callerUid: Int,
         game: SteamGameRecord,
@@ -84,6 +87,7 @@ class AmphoraInstallCoordinator(
             expectedBytes = branch.sizeBytes,
             status = InstallState.STATUS_QUEUED,
             bytesTotal = branch.sizeBytes,
+            ownedDlcIds = game.ownedDlcIds,
         )
         store.put(initial)
         launchLiveTask(callerUid to installId, initial, game, branch, sink, cb)
@@ -275,6 +279,7 @@ class AmphoraInstallCoordinator(
                         )
                     },
                     resultSizeBytes = result.sizeBytes,
+                    ownedDlcIds = result.installedDlcIds,
                     errorCode = null,
                     errorUserMessage = null,
                     errorDebugMessage = null,

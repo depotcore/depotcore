@@ -129,6 +129,7 @@ class SteamPluginTest {
             ),
         )
         val gameV1 = mockGame(1000, "Test Steam Game", branchV1, "bin/game.exe", "bin")
+            .copy(ownedDlcIds = setOf(401920, 570660))
 
         val taskExec = Executors.newCachedThreadPool()
         val chunkExec = Executors.newFixedThreadPool(4)
@@ -193,6 +194,8 @@ class SteamPluginTest {
             assertEquals(branchV1.buildToken, replayed.result!!.buildToken)
             assertEquals(SteamBinaryArch.X64, restartedStore.findBinaryArch(10100, 1000, "bin/game.exe"))
             assertNull(restartedStore.findBinaryArch(20200, 1000, "bin/game.exe"))
+            assertEquals(setOf(401920, 570660), restartedStore.findOwnedDlcIds(10100, 1000))
+            assertTrue(restartedStore.findOwnedDlcIds(20200, 1000).isEmpty())
 
             // Convergent re-install with same buildToken (verify=false) skips all downloads
             val chunksBeforeConverge = source.downloadedChunks.get()

@@ -306,6 +306,7 @@ class DepotCoreTest {
             ),
         )
         val game = mockGame(1000, "Case Merge Game", branch, "bin/game.exe", "bin")
+            .copy(ownedDlcIds = setOf(1098, 1099))
 
         val taskExec = Executors.newCachedThreadPool()
         val chunkExec = Executors.newFixedThreadPool(4)
@@ -325,6 +326,7 @@ class DepotCoreTest {
             val result = listener.awaitResult()
             assertEquals(1000, result.appId)
             assertEquals("bin/game.exe", result.launchTargets.first().exeRelPath)
+            assertEquals(setOf(1098), result.installedDlcIds)
             assertArrayEquals(exeBytes, File(gameDir, "bin/game.exe").readBytes())
             assertArrayEquals(patchPak, File(gameDir, "Data/pack.dat").readBytes())
             assertArrayEquals(langDat, File(gameDir, "Data/lang.dat").readBytes())

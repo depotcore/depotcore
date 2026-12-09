@@ -46,7 +46,10 @@ internal class SteamLaunchPreparer(
             SteamRuntimeMode.DIRECT -> null
             SteamRuntimeMode.OFFLINE_COLDCLIENT -> {
                 val cachedGame = catalog.getCachedGame(appId)
-                val entitledDlcs = cachedGame?.ownedDlcIds.orEmpty().associateWith { "DLC $it" }
+                val dlcIds = cachedGame?.ownedDlcIds
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: installStore?.findOwnedDlcIds(callerUid, appId).orEmpty()
+                val entitledDlcs = dlcIds.associateWith { "DLC $it" }
                 val loaderArch = installStore?.findBinaryArch(callerUid, appId, req.exeRelPath)
                     ?: SteamLaunchResolver.inferBinaryArch(
                         exeRelPath = req.exeRelPath,

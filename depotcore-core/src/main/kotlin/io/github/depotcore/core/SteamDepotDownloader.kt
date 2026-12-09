@@ -193,9 +193,10 @@ class SteamDepotDownloader(
                         gameTitle = game.title,
                         installedFiles = existingFiles.keys,
                         installedDirs = existingDirs,
+                        depots = branch.depots,
                     )
                     if (targets.isNotEmpty()) {
-                        completeSuccessfully(targets, existingFiles.values.sum())
+                        completeSuccessfully(targets, existingFiles.values.sum(), game.ownedDlcIds)
                         return
                     }
                 }
@@ -211,6 +212,7 @@ class SteamDepotDownloader(
                 // Resolve all required depot manifests first so total bytes/files are exact.
                 // Gracefully skip unentitled optional DLC depots (ACCESS_DENIED) if base depots succeed.
                 val plans = ArrayList<DepotDownloadPlan>(depotsToProcess.size)
+                val skippedDlcIds = LinkedHashSet<Int>()
                 var firstDeniedErr: SteamException? = null
                 for (depot in depotsToProcess) {
                     checkpoint()
@@ -218,6 +220,7 @@ class SteamDepotDownloader(
                         plans += depotSource.resolveDepotPlan(depot, branch.name)
                     } catch (e: SteamException) {
                         if (e.code == SteamErrorCode.ACCESS_DENIED && depot.dlcAppId != null) {
+                            skippedDlcIds += depot.dlcAppId
                             Log.w(
                                 TAG,
                                 "Skipping unentitled DLC depot ${depot.depotId} (dlcApp=${depot.dlcAppId}): ${e.message}",
@@ -371,7 +374,8 @@ class SteamDepotDownloader(
                 }
 
                 val finalSize = allFilesMap.values.sum().coerceAtLeast(bytesTotal)
-                completeSuccessfully(targets, finalSize)
+                val installedDlcIds = game.ownedDlcIds.filterTo(LinkedHashSet()) { it !in skippedDlcIds }
+                completeSuccessfully(targets, finalSize, installedDlcIds)
             } catch (_: CancellationException) {
                 finishCancelled()
             } catch (_: SecurityException) {
@@ -748,7 +752,11 @@ class SteamDepotDownloader(
             l.onProgress(progress)
         }
 
-        private fun completeSuccessfully(targets: List<SteamLaunchTarget>, sizeBytes: Long) {
+        private fun completeSuccessfully(
+            targets: List<SteamLaunchTarget>,
+            sizeBytes: Long,
+            installedDlcIds: Set<Int>,
+        ) {
             bytesDoneCounter.set(bytesTotal)
             filesDoneCounter.set(filesTotal)
             emitProgress(force = true)
@@ -765,6 +773,7 @@ class SteamDepotDownloader(
                     buildToken = branch.buildToken,
                     sizeBytes = sizeBytes,
                     launchTargets = targets,
+                    installedDlcIds = installedDlcIds,
                 ),
             )
         }
