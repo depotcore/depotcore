@@ -41,8 +41,29 @@ class SteamRuntimePrefs(context: Context) {
             prefs.edit().putString(KEY_MODE, value.prefValue).apply()
         }
 
+    var spoofOverlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SPOOF_OVERLAY, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SPOOF_OVERLAY, value).apply()
+        }
+
+    var overlaySpoofAppIds: Set<Int>
+        get() = prefs.getStringSet(KEY_SPOOF_OVERLAY_APP_IDS, emptySet())
+            .orEmpty()
+            .mapNotNull { it.toIntOrNull()?.takeIf { id -> id > 0 } }
+            .toSet()
+        set(value) {
+            prefs.edit()
+                .putStringSet(KEY_SPOOF_OVERLAY_APP_IDS, value.filter { it > 0 }.map { it.toString() }.toSet())
+                .apply()
+        }
+
+    fun shouldSpoofOverlay(appId: Int): Boolean = spoofOverlayEnabled || appId in overlaySpoofAppIds
+
     companion object {
         private const val PREFS_NAME = "steam_runtime_prefs"
         private const val KEY_MODE = "runtime_mode"
+        private const val KEY_SPOOF_OVERLAY = "offline_spoof_overlay"
+        private const val KEY_SPOOF_OVERLAY_APP_IDS = "offline_spoof_overlay_app_ids"
     }
 }

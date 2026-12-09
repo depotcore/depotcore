@@ -39,7 +39,13 @@ internal class SteamLaunchPreparer(
             SteamRuntimeMode.DIRECT -> null
             SteamRuntimeMode.OFFLINE_COLDCLIENT -> {
                 val entitledDlcs = catalog.getCachedGame(appId)?.ownedDlcIds.orEmpty().associateWith { "DLC $it" }
-                coldClientPreparer.prepare(appId, req, runtimeDir, entitledDlcs = entitledDlcs)
+                coldClientPreparer.prepare(
+                    appId = appId,
+                    req = req,
+                    runtimeDir = runtimeDir,
+                    entitledDlcs = entitledDlcs,
+                    spoofOverlayEnabled = prefs.shouldSpoofOverlay(appId),
+                )
             }
             SteamRuntimeMode.ONLINE_DOCKHOST -> prepareDockhost(appId, req, runtimeDir, sessionDir)
         }
