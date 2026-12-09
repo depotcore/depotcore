@@ -66,12 +66,14 @@ class SteamStoreHttpClient(private val storeBaseUrl: String = DEFAULT_STORE_BASE
     }
 
     /**
-     * Streams the first reachable artwork URL into [out]. Exits cleanly on `IOException` (`EPIPE`)
-     * if the reader closes the stream early.
+     * Streams the first reachable artwork URL into [out]. Falls back to the next candidate URL on
+     * upstream connection/read errors before any bytes are written, and exits cleanly on downstream
+     * `IOException` (`EPIPE`) if the reader closes the stream early.
      */
     fun streamArtwork(candidateUrls: List<String>, out: OutputStream): Boolean {
         for (rawUrl in candidateUrls) {
             var conn: HttpURLConnection? = null
+            var wroteAny = false
             try {
                 conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
@@ -83,17 +85,20 @@ class SteamStoreHttpClient(private val storeBaseUrl: String = DEFAULT_STORE_BASE
                 if (conn.responseCode != HttpURLConnection.HTTP_OK) continue
                 conn.inputStream.use { input ->
                     val buf = ByteArray(16 * 1024)
-                    var wroteAny = false
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        out.write(buf, 0, n)
+                        try {
+                            out.write(buf, 0, n)
+                        } catch (_: IOException) {
+                            return false
+                        }
                         wroteAny = true
                     }
                     if (wroteAny) return true
                 }
             } catch (_: IOException) {
-                return false
+                if (wroteAny) return false
             } finally {
                 conn?.disconnect()
             }

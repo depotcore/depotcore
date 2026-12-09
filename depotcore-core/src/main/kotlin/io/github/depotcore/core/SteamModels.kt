@@ -27,7 +27,7 @@ data class SteamBranchSpec(
         get() {
             val depotPart = depots
                 .sortedBy { it.depotId }
-                .joinToString(",") { "${it.depotId}:${it.manifestGid}" }
+                .joinToString(",") { "${it.depotId}:${java.lang.Long.toUnsignedString(it.manifestGid)}" }
             return "b:$buildId;$depotPart"
         }
 }

@@ -17,6 +17,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.util.Base64
 
@@ -387,6 +389,7 @@ class SteamLayerTest {
             val out = ByteArrayOutputStream()
             val ok = client.streamArtwork(
                 listOf(
+                    "http://127.0.0.1:1/unreachable.png",
                     "http://127.0.0.1:${server.address.port}/missing.png",
                     "http://127.0.0.1:${server.address.port}/cover.png",
                 ),
@@ -394,6 +397,17 @@ class SteamLayerTest {
             )
             assertTrue(ok)
             assertArrayEquals(fakePng, out.toByteArray())
+
+            val brokenPipe = object : OutputStream() {
+                override fun write(b: Int) = throw IOException("EPIPE")
+                override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("EPIPE")
+            }
+            assertFalse(
+                client.streamArtwork(
+                    listOf("http://127.0.0.1:${server.address.port}/cover.png"),
+                    brokenPipe,
+                ),
+            )
         } finally {
             server.stop(0)
         }

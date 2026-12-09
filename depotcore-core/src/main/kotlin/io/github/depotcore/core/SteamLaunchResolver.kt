@@ -19,7 +19,7 @@ object SteamLaunchResolver {
             val parts = entry.split(':')
             if (parts.size != 2) continue
             val depotId = parts[0].toIntOrNull() ?: continue
-            val manifest = parts[1].toLongOrNull() ?: continue
+            val manifest = parts[1].toULongOrNull()?.toLong() ?: parts[1].toLongOrNull() ?: continue
             result[depotId] = manifest
         }
         return result

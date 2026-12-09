@@ -17,8 +17,9 @@ class SteamManifestCache(private val cacheDir: File, private val maxEntries: Int
 
     /** Loads raw cached manifest bytes, returning `null` if absent or empty. */
     fun load(depotId: Int, manifestGid: Long): CachedManifestBytes? = synchronized(lock) {
-        val file = fileFor(depotId, manifestGid)
-        if (!file.isFile) return null
+        val file = fileFor(depotId, manifestGid).takeIf { it.isFile }
+            ?: legacySignedFileFor(depotId, manifestGid)?.takeIf { it.isFile }
+            ?: return null
         val raw = runCatching { file.readBytes() }.getOrNull()
         if (raw == null || raw.isEmpty()) {
             file.delete()
@@ -50,6 +51,7 @@ class SteamManifestCache(private val cacheDir: File, private val maxEntries: Int
     /** Removes one entry, e.g. after validation or filename decryption fails. */
     fun remove(depotId: Int, manifestGid: Long) = synchronized(lock) {
         fileFor(depotId, manifestGid).delete()
+        legacySignedFileFor(depotId, manifestGid)?.delete()
         Unit
     }
 
@@ -63,7 +65,13 @@ class SteamManifestCache(private val cacheDir: File, private val maxEntries: Int
     }
 
     private fun fileFor(depotId: Int, manifestGid: Long): File =
+        File(cacheDir, "$depotId$SEPARATOR${java.lang.Long.toUnsignedString(manifestGid)}$MANIFEST_SUFFIX")
+
+    private fun legacySignedFileFor(depotId: Int, manifestGid: Long): File? = if (manifestGid < 0L) {
         File(cacheDir, "$depotId$SEPARATOR$manifestGid$MANIFEST_SUFFIX")
+    } else {
+        null
+    }
 
     private fun trimLocked() {
         val files = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(MANIFEST_SUFFIX) } ?: return

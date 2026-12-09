@@ -99,6 +99,40 @@ class DepotCoreTest {
     }
 
     @Test
+    fun unsignedManifestGidsFormatParseAndCacheWithoutNegativeStrings() {
+        val highBitGid = 14_000_000_000_000_000_000UL.toLong()
+        assertTrue(highBitGid < 0L)
+
+        val dir = tmp.newFolder("manifest-cache-unsigned")
+        val cache = SteamManifestCache(dir)
+        val raw = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        assertTrue(cache.save(588431, highBitGid, raw))
+        assertTrue(File(dir, "588431_14000000000000000000.manifest").isFile)
+        assertArrayEquals(raw, cache.load(588431, highBitGid)?.bytes)
+
+        // Legacy signed cache filenames remain readable and removable.
+        val legacyDir = tmp.newFolder("manifest-cache-legacy")
+        val legacyFile = File(legacyDir, "588431_$highBitGid.manifest").apply { writeBytes(raw) }
+        val legacyCache = SteamManifestCache(legacyDir)
+        assertArrayEquals(raw, legacyCache.load(588431, highBitGid)?.bytes)
+        legacyCache.remove(588431, highBitGid)
+        assertFalse(legacyFile.exists())
+
+        val branch = SteamBranchSpec(
+            name = "public",
+            buildId = "42",
+            isDefault = true,
+            depots = listOf(SteamDepotSpec(588431, 588430, highBitGid, 1024L, 512L)),
+        )
+        assertEquals("b:42;588431:14000000000000000000", branch.buildToken)
+        assertEquals(mapOf(588431 to highBitGid), SteamLaunchResolver.parseInstalledManifests(branch.buildToken))
+        assertEquals(
+            mapOf(588431 to highBitGid),
+            SteamLaunchResolver.parseInstalledManifests("b:42;588431:$highBitGid"),
+        )
+    }
+
+    @Test
     fun launchResolverSanitizesPathsParsesTokensAndPicksFallbackExe() {
         assertEquals("bin/game.exe", SteamLaunchResolver.sanitizeRelPath("\\bin\\\\game.exe"))
         assertNull(SteamLaunchResolver.sanitizeRelPath("../evil.exe"))
