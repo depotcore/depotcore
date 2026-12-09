@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "coldClient": {
+    "id": "coldclient",
+    "tag": "release-2026_09_27",
+    "urls": [
+      "https://github.com/Detanup01/gbe_fork/releases/download/release-2026_09_27/emu-win-release-vs22.7z"
+    ],
+    "archiveSha256": "300186c34f49a9ea75b33ce2af299267cc1dad0225cf45e81a229578d4e11c85",
+    "extractPrefix": "release/steamclient_experimental/",
+    "dirName": "coldclient",
+    "loaderExeRel": "steamclient_loader_x64.exe",
+    "minExtractedFiles": 4,
+    "requiredFiles": [
+      "steamclient_loader_x64.exe",
+      "steamclient64.dll"
+    ],
+    "files": [
+      "steamclient_loader_x64.exe",
+      "steamclient_loader_x86.exe",
+      "steamclient64.dll",
+      "steamclient.dll",
+      "GameOverlayRenderer64.dll",
+      "GameOverlayRenderer.dll",
+      "extra_dlls/steamclient_extra_x64.dll",
+      "extra_dlls/steamclient_extra_x86.dll"
+    ]
+  }
+}

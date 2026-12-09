@@ -11,6 +11,7 @@ spotless {
             "depotcore-core/src/**/*.kt",
             "depotcore-steam/src/**/*.kt",
             "depotcore-amphora/src/**/*.kt",
+            "depotcore-launch-offline/src/**/*.kt",
             "app/src/**/*.kt",
         )
         ktlint("1.7.1").editorConfigOverride(
@@ -26,6 +27,7 @@ spotless {
             "depotcore-core/*.gradle.kts",
             "depotcore-steam/*.gradle.kts",
             "depotcore-amphora/*.gradle.kts",
+            "depotcore-launch-offline/*.gradle.kts",
             "app/*.gradle.kts",
         )
         ktlint("1.7.1").editorConfigOverride(

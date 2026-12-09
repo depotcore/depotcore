@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "valveSteam": {
+    "pin": "202601",
+    "dirName": "valve-steam",
+    "dockhostAssetPath": "steamhost/dockhost-x86_64.exe",
+    "dockhostStampValue": "gui-v2:a349e205f386",
+    "urls": [
+      "https://client-update.akamai.steamstatic.com/bins_win32.zip.23e34a6d4b10596a44561a5100dac5585d2517da"
+    ],
+    "archiveSha256": "8b712b2a3412a9066b7725f4e1c5cef9a7ca5b187b6585a5b92d25d09df0ba62",
+    "steamclient64Sha256": "71b391fe9f3e2006cbc81a5c75eef3eb4186012deabfdb2c8b7e8d4850ecf640",
+    "files": {
+      "steamclient64.dll": "steamclient64.dll",
+      "tier0_s64.dll": "tier0_s64.dll",
+      "vstdlib_s64.dll": "vstdlib_s64.dll",
+      "steamclient.dll": "steamclient.dll",
+      "tier0_s.dll": "tier0_s.dll",
+      "vstdlib_s.dll": "vstdlib_s.dll",
+      "steam.dll": "Steam.dll",
+      "steam.signatures": "steam.signatures",
+      "crashhandler64.dll": "crashhandler64.dll",
+      "crashhandler.dll": "crashhandler.dll"
+    }
+  }
+}

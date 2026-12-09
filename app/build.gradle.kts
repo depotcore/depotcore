@@ -92,11 +92,11 @@ android {
 dependencies {
     implementation(project(":depotcore-steam"))
     implementation(project(":depotcore-amphora"))
+    implementation(project(":depotcore-launch-offline"))
     // Lightweight QR matrix generator for Steam QR login UI
     implementation("com.google.zxing:core:3.5.3")
-    // On-device 7z extraction for the optional offline ColdClientLoader runtime pack (:app only)
+    // Central-Directory zip reader for Valve's 20-byte-prefixed bins_win32.zip (:app only)
     implementation("org.apache.commons:commons-compress:1.27.1")
-    implementation("org.tukaani:xz:1.10")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

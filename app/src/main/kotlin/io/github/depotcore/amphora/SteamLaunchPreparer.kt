@@ -11,9 +11,9 @@ import build.amphora.plugin.PluginException
 import build.amphora.plugin.pluginError
 import io.github.depotcore.core.SteamGameRecord
 import io.github.depotcore.core.SteamLaunchResolver
+import io.github.depotcore.launch.offline.ColdClientLaunchPreparer
 import io.github.depotcore.steam.CredentialVault
 import io.github.depotcore.steam.SteamCatalogRepository
-import io.github.depotcore.steam.SteamCredentials
 import io.github.depotcore.steam.SteamSessionManager
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -28,6 +28,7 @@ import java.nio.ByteOrder
 internal class SteamLaunchPreparer(
     private val prefs: SteamRuntimePrefs,
     private val provisioner: SteamRuntimeProvisioner,
+    private val coldClientPreparer: ColdClientLaunchPreparer,
     private val vault: CredentialVault,
     private val sessionManager: SteamSessionManager,
     private val catalog: SteamCatalogRepository,
@@ -36,52 +37,8 @@ internal class SteamLaunchPreparer(
         val appId = req.sourceGameId?.toIntOrNull()?.takeIf { it > 0 } ?: return null
         return when (prefs.mode) {
             SteamRuntimeMode.DIRECT -> null
-            SteamRuntimeMode.OFFLINE_COLDCLIENT -> prepareColdClient(appId, req, runtimeDir)
+            SteamRuntimeMode.OFFLINE_COLDCLIENT -> coldClientPreparer.prepare(appId, req, runtimeDir)
             SteamRuntimeMode.ONLINE_DOCKHOST -> prepareDockhost(appId, req, runtimeDir, sessionDir)
-        }
-    }
-
-    private fun prepareColdClient(appId: Int, req: LaunchPrepareRequest, runtimeDir: FileBroker): LaunchPlan {
-        provisioner.ensureColdClient(runtimeDir)
-        val creds = vault.load()
-        val language = SteamLaunchResolver.steamLanguageForLocale(req.locale)
-        val gameDosDir = req.gameDosDir.trimEnd('\\')
-        val exeWinRel = req.exeRelPath.trimStart('/').replace('/', '\\')
-        val workWinRel = req.workingDirRel?.trimStart('/')?.replace('/', '\\').orEmpty()
-        val exeFullDos = "$gameDosDir\\$exeWinRel"
-        val runDirDos = if (workWinRel.isEmpty()) gameDosDir else "$gameDosDir\\$workWinRel"
-
-        val base = SteamRuntimeProvisioner.COLDCLIENT_DIR
-        SteamRuntimeProvisioner.writeText(
-            runtimeDir,
-            "$base/ColdClientLoader.ini",
-            buildColdClientIni(appId = appId, exeDosPath = exeFullDos, runDirDosPath = runDirDos),
-        )
-        SteamRuntimeProvisioner.writeText(runtimeDir, "$base/steam_settings/steam_appid.txt", "$appId\n")
-        SteamRuntimeProvisioner.writeText(
-            runtimeDir,
-            "$base/steam_settings/configs.user.ini",
-            buildGbeUserIni(
-                accountName = creds?.displayName ?: "Player",
-                steamId64 = creds?.steamId64?.takeIf { it > 0L } ?: DEFAULT_OFFLINE_STEAM_ID,
-                language = language,
-            ),
-        )
-        SteamRuntimeProvisioner.writeText(
-            runtimeDir,
-            "$base/steam_settings/configs.app.ini",
-            "[app::dlcs]\nunlock_all=0\n",
-        )
-
-        return LaunchPlan().apply {
-            executableBase = LaunchPlan.BASE_RUNTIME
-            executableRelPath = "$base/steamclient_loader_x64.exe"
-            workingDirBase = LaunchPlan.BASE_RUNTIME
-            workingDirRelPath = base
-            env = listOf(
-                envVar("SteamAppId", appId.toString()),
-                envVar("SteamGameId", appId.toString()),
-            )
         }
     }
 
@@ -112,7 +69,8 @@ internal class SteamLaunchPreparer(
 
         val runtimeDos = req.runtimeDosDir.trimEnd('\\')
         val sessionDos = req.sessionDosDir.trimEnd('\\')
-        val steamRootDos = "$runtimeDos\\${SteamRuntimeProvisioner.VALVE_DIR}"
+        val valveDir = provisioner.valveDir
+        val steamRootDos = "$runtimeDos\\$valveDir"
         val libraryRootDos = "$sessionDos\\library"
         val expectedInstallDos = "$libraryRootDos\\steamapps\\common\\$appId"
 
@@ -130,7 +88,6 @@ internal class SteamLaunchPreparer(
             authBytes.fill(0)
         }
 
-        val valveDir = SteamRuntimeProvisioner.VALVE_DIR
         try {
             // 2. Write appmanifest_<appId>.acf into sessionDir/library/steamapps/
             val acf = buildAppManifestAcf(
@@ -223,7 +180,6 @@ internal class SteamLaunchPreparer(
     companion object {
         private const val TAG = "SteamLaunchPrep"
         private const val AUTH_FILE_REL = "auth.bin"
-        private const val DEFAULT_OFFLINE_STEAM_ID = 76561197960287930L
         private val MDOCK_MAGIC = "MDOCK001".toByteArray(Charsets.US_ASCII)
 
         private fun envVar(name: String, value: String, redacted: Boolean = false): LaunchEnvVar =
@@ -277,36 +233,6 @@ internal class SteamLaunchPreparer(
             out.write(nameBytes)
             out.write(tokenBytes)
             return out.toByteArray()
-        }
-
-        internal fun buildColdClientIni(appId: Int, exeDosPath: String, runDirDosPath: String): String = buildString {
-            appendLine("[SteamClient]")
-            appendLine("Exe=$exeDosPath")
-            appendLine("ExeRunDir=$runDirDosPath")
-            appendLine("ExeCommandLine=")
-            appendLine("AppId=$appId")
-            appendLine("SteamClientDll=steamclient.dll")
-            appendLine("SteamClient64Dll=steamclient64.dll")
-            appendLine()
-            appendLine("[Injection]")
-            appendLine("ForceInjectSteamClient=0")
-            appendLine("ForceInjectGameOverlayRenderer=0")
-            appendLine("DllsToInjectFolder=")
-            appendLine("IgnoreInjectionError=1")
-            appendLine("IgnoreLoaderArchDifference=1")
-            appendLine()
-            appendLine("[Persistence]")
-            appendLine("Mode=0")
-            appendLine()
-            appendLine("[Debug]")
-            appendLine("ResumeByDebugger=0")
-        }
-
-        internal fun buildGbeUserIni(accountName: String, steamId64: Long, language: String): String = buildString {
-            appendLine("[user::general]")
-            appendLine("account_name=${accountName.replace('\n', ' ').replace('\r', ' ')}")
-            appendLine("account_steamid=$steamId64")
-            appendLine("language=$language")
         }
 
         internal fun buildAppManifestAcf(

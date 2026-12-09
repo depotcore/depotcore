@@ -7,7 +7,7 @@ import build.amphora.plugin.FileBroker
 import build.amphora.plugin.PluginError
 import build.amphora.plugin.PluginException
 import build.amphora.plugin.pluginError
-import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -18,75 +18,100 @@ import java.security.MessageDigest
 import java.util.Locale
 import org.apache.commons.compress.archivers.zip.ZipFile as CommonsZipFile
 
-/**
- * Downloads, verifies (pinned SHA-256), and provisions Steam runtime packs into Amphora's
- * persistent per-plugin `runtimeDir` via [FileBroker].
- *
- * Neither Valve binaries nor `gbe_fork` binaries are bundled into the APK (except the 41 KB
- * `dockhost-x86_64.exe` launcher with full GPL-3.0 + Madeira Converter Exception notices in
- * `assets/steamhost/`); large runtime packs are fetched on demand on the user's device.
- */
-internal class SteamRuntimeProvisioner(private val context: Context) {
-    private val lock = Any()
+/** Declarative manifest for Valve's headless Steam client runtime (`assets/steamhost/valve-runtime.json`). */
+internal data class ValveRuntimePack(
+    val pin: String,
+    val dirName: String,
+    val dockhostAssetPath: String,
+    val dockhostStampValue: String,
+    val urls: List<String>,
+    val archiveSha256: String,
+    val steamclient64Sha256: String,
+    val files: Map<String, String>,
+) {
+    val valveStampPath: String get() = "$dirName/.ready"
+    val valveStampValue: String get() = "$pin:$steamclient64Sha256"
+    val dockhostStampPath: String get() = "$dirName/.dockhost-rev"
 
-    /** Ensures `runtimeDir/coldclient/` holds the verified `gbe_fork` ColdClientLoader pack. */
-    fun ensureColdClient(runtimeDir: FileBroker) = synchronized(lock) {
-        if (isStamped(runtimeDir, COLDCLIENT_STAMP_PATH, COLDCLIENT_STAMP_VALUE) &&
-            runtimeDir.stat("$COLDCLIENT_DIR/steamclient_loader_x64.exe") != null &&
-            runtimeDir.stat("$COLDCLIENT_DIR/steamclient64.dll") != null
-        ) {
-            return@synchronized
-        }
-        Log.i(TAG, "Provisioning ColdClientLoader ($GBE_TAG) into runtimeDir...")
-        val dlDir = File(context.cacheDir, "runtime-dl").apply { mkdirs() }
-        val archive = File(dlDir, "gbe-$GBE_TAG.7z")
-        try {
-            downloadWithSha256(GBE_URL, archive, GBE_ARCHIVE_SHA256)
-            extractColdClient7z(archive, runtimeDir)
-            writeText(runtimeDir, COLDCLIENT_STAMP_PATH, COLDCLIENT_STAMP_VALUE)
-        } catch (e: PluginException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "ColdClientLoader provisioning failed", e)
-            throw PluginException(
-                pluginError(
-                    PluginError.CODE_NETWORK,
-                    "Failed to prepare offline Steam runtime: ${e.message ?: e.javaClass.simpleName}",
-                    retryable = true,
-                ),
+    companion object {
+        const val DEFAULT_ASSET_PATH = "steamhost/valve-runtime.json"
+
+        fun loadDefault(context: Context): ValveRuntimePack =
+            context.assets.open(DEFAULT_ASSET_PATH).bufferedReader(Charsets.UTF_8).use { parse(it.readText()) }
+
+        fun parse(jsonText: String): ValveRuntimePack {
+            val root = JSONObject(jsonText)
+            val schemaVersion = root.optInt("schemaVersion", 0)
+            require(schemaVersion == 1) { "Unsupported valve runtime manifest schemaVersion: $schemaVersion" }
+            val obj = root.getJSONObject("valveSteam")
+            val urlsArr = obj.getJSONArray("urls")
+            val urls = List(urlsArr.length()) { urlsArr.getString(it) }
+            require(urls.isNotEmpty()) { "valveSteam.urls must not be empty" }
+            val filesObj = obj.getJSONObject("files")
+            val files = LinkedHashMap<String, String>()
+            val keys = filesObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                files[key.lowercase(Locale.ROOT)] = filesObj.getString(key)
+            }
+            require(files.isNotEmpty()) { "valveSteam.files must not be empty" }
+            return ValveRuntimePack(
+                pin = obj.getString("pin"),
+                dirName = obj.getString("dirName"),
+                dockhostAssetPath = obj.getString("dockhostAssetPath"),
+                dockhostStampValue = obj.getString("dockhostStampValue"),
+                urls = urls,
+                archiveSha256 = obj.getString("archiveSha256"),
+                steamclient64Sha256 = obj.getString("steamclient64Sha256"),
+                files = files,
             )
-        } finally {
-            archive.delete()
         }
     }
+}
+
+/**
+ * Downloads, verifies (pinned SHA-256), and provisions Valve's headless Steam runtime pack into
+ * Amphora's persistent per-plugin `runtimeDir` via [FileBroker].
+ *
+ * Mirror URLs, pinned hashes, and extracted file mappings are loaded from
+ * `assets/steamhost/valve-runtime.json`. Offline ColdClientLoader provisioning lives in
+ * `:depotcore-launch-offline`.
+ */
+internal class SteamRuntimeProvisioner(
+    private val context: Context,
+    private val pack: ValveRuntimePack = ValveRuntimePack.loadDefault(context.applicationContext),
+) {
+    private val lock = Any()
+
+    val valveDir: String get() = pack.dirName
 
     /**
-     * Ensures `runtimeDir/valve-steam/` holds `dockhost-x86_64.exe` plus Valve's pinned `202601`
+     * Ensures `runtimeDir/<dirName>/` holds `dockhost-x86_64.exe` plus Valve's pinned
      * `steamclient64.dll` / `steamclient.dll` runtime DLLs (verified by exact SHA-256).
      */
     fun ensureValveSteam(runtimeDir: FileBroker) = synchronized(lock) {
+        val dir = pack.dirName
         // Always keep the small bundled dockhost-x86_64.exe up to date without re-downloading Valve's 60 MB zip.
-        if (!isStamped(runtimeDir, DOCKHOST_STAMP_PATH, DOCKHOST_STAMP_VALUE) ||
-            runtimeDir.stat("$VALVE_DIR/dockhost-x86_64.exe") == null
+        if (!isStamped(runtimeDir, pack.dockhostStampPath, pack.dockhostStampValue) ||
+            runtimeDir.stat("$dir/dockhost-x86_64.exe") == null
         ) {
-            context.assets.open("steamhost/dockhost-x86_64.exe").use { input ->
-                writeStream(runtimeDir, "$VALVE_DIR/dockhost-x86_64.exe", input)
+            context.assets.open(pack.dockhostAssetPath).use { input ->
+                writeStream(runtimeDir, "$dir/dockhost-x86_64.exe", input)
             }
-            writeText(runtimeDir, DOCKHOST_STAMP_PATH, DOCKHOST_STAMP_VALUE)
+            writeText(runtimeDir, pack.dockhostStampPath, pack.dockhostStampValue)
         }
-        if (isStamped(runtimeDir, VALVE_STAMP_PATH, VALVE_STAMP_VALUE) &&
-            runtimeDir.stat("$VALVE_DIR/steamclient64.dll") != null
+        if (isStamped(runtimeDir, pack.valveStampPath, pack.valveStampValue) &&
+            runtimeDir.stat("$dir/steamclient64.dll") != null
         ) {
             return@synchronized
         }
-        Log.i(TAG, "Provisioning headless Valve Steam runtime ($VALVE_PIN) into runtimeDir...")
+        Log.i(TAG, "Provisioning headless Valve Steam runtime (${pack.pin}) into runtimeDir...")
         val dlDir = File(context.cacheDir, "runtime-dl").apply { mkdirs() }
-        val archive = File(dlDir, "bins_win32-$VALVE_PIN.zip")
+        val archive = File(dlDir, "bins_win32-${pack.pin}.zip")
         try {
-            // Download & verify Valve's official pinned bins_win32.zip.
-            downloadWithSha256(VALVE_BINS_URL, archive, VALVE_BINS_ARCHIVE_SHA256)
+            downloadFromMirrors(pack.urls, archive, pack.archiveSha256)
             extractValveBinsZip(archive, runtimeDir)
-            writeText(runtimeDir, VALVE_STAMP_PATH, VALVE_STAMP_VALUE)
+            writeText(runtimeDir, pack.valveStampPath, pack.valveStampValue)
         } catch (e: PluginException) {
             throw e
         } catch (e: Exception) {
@@ -103,26 +128,6 @@ internal class SteamRuntimeProvisioner(private val context: Context) {
         }
     }
 
-    private fun extractColdClient7z(archive: File, runtimeDir: FileBroker) {
-        var extractedCount = 0
-        SevenZFile.Builder().setFile(archive).get().use { sevenZ ->
-            while (true) {
-                val entry = sevenZ.nextEntry ?: break
-                if (entry.isDirectory) continue
-                val normalized = entry.name.replace('\\', '/').trimStart('/')
-                if (!normalized.startsWith(GBE_PREFIX)) continue
-                val rel = normalized.removePrefix(GBE_PREFIX)
-                if (rel !in COLDCLIENT_FILES) continue
-                val targetRel = "$COLDCLIENT_DIR/$rel"
-                writeStream(runtimeDir, targetRel, sevenZ.getInputStream(entry))
-                extractedCount++
-            }
-        }
-        if (extractedCount < 4) {
-            throw IOException("Incomplete gbe_fork archive (extracted $extractedCount files)")
-        }
-    }
-
     private fun extractValveBinsZip(archive: File, runtimeDir: FileBroker) {
         var verifiedClient64 = false
         // Valve prepends a 20-byte header before PK\x03\x04; read from the Central Directory.
@@ -133,12 +138,12 @@ internal class SteamRuntimeProvisioner(private val context: Context) {
                 if (entry.isDirectory) continue
                 val normalized = entry.name.replace('\\', '/').trimStart('/')
                 if ('/' in normalized) continue
-                val canonicalName = VALVE_ESSENTIAL_FILES[normalized.lowercase(Locale.ROOT)] ?: continue
+                val canonicalName = pack.files[normalized.lowercase(Locale.ROOT)] ?: continue
                 val sha = zip.getInputStream(entry).use { input ->
-                    writeStreamAndHash(runtimeDir, "$VALVE_DIR/$canonicalName", input)
+                    writeStreamAndHash(runtimeDir, "${pack.dirName}/$canonicalName", input)
                 }
                 if (canonicalName == "steamclient64.dll") {
-                    if (!sha.equals(VALVE_STEAMCLIENT64_SHA256, ignoreCase = true)) {
+                    if (!sha.equals(pack.steamclient64Sha256, ignoreCase = true)) {
                         throw IOException("steamclient64.dll SHA-256 mismatch: $sha")
                     }
                     verifiedClient64 = true
@@ -150,10 +155,24 @@ internal class SteamRuntimeProvisioner(private val context: Context) {
         }
     }
 
-    private fun downloadWithSha256(urlString: String, dest: File, expectedSha256: String) {
+    private fun downloadFromMirrors(urls: List<String>, dest: File, expectedSha256: String) {
         if (dest.isFile && sha256File(dest).equals(expectedSha256, ignoreCase = true)) {
             return
         }
+        var lastError: IOException? = null
+        for (url in urls) {
+            try {
+                downloadWithSha256(url, dest, expectedSha256)
+                return
+            } catch (e: IOException) {
+                Log.w(TAG, "Valve runtime mirror failed ($url): ${e.message}")
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("No mirror URLs configured for Valve runtime")
+    }
+
+    private fun downloadWithSha256(urlString: String, dest: File, expectedSha256: String) {
         val tmp = File(dest.parentFile, "${dest.name}.part")
         var currentUrl = urlString
         var conn: HttpURLConnection? = null
@@ -164,7 +183,7 @@ internal class SteamRuntimeProvisioner(private val context: Context) {
                     connectTimeout = CONNECT_TIMEOUT_MS
                     readTimeout = READ_TIMEOUT_MS
                     instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", "DepotCore/0.1")
+                    setRequestProperty("User-Agent", "DepotCore/0.3")
                 }
                 val code = next.responseCode
                 if (code in 300..399) {
@@ -219,53 +238,6 @@ internal class SteamRuntimeProvisioner(private val context: Context) {
         private const val TAG = "SteamRuntimeProv"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 60_000
-
-        const val COLDCLIENT_DIR = "coldclient"
-        private const val GBE_TAG = "release-2026_09_27"
-        private const val GBE_URL =
-            "https://github.com/Detanup01/gbe_fork/releases/download/$GBE_TAG/emu-win-release-vs22.7z"
-        private const val GBE_ARCHIVE_SHA256 =
-            "300186c34f49a9ea75b33ce2af299267cc1dad0225cf45e81a229578d4e11c85"
-        private const val GBE_PREFIX = "release/steamclient_experimental/"
-        private const val COLDCLIENT_STAMP_PATH = "$COLDCLIENT_DIR/.ready"
-        private const val COLDCLIENT_STAMP_VALUE = "$GBE_TAG:$GBE_ARCHIVE_SHA256"
-
-        private val COLDCLIENT_FILES = setOf(
-            "steamclient_loader_x64.exe",
-            "steamclient_loader_x86.exe",
-            "steamclient64.dll",
-            "steamclient.dll",
-            "GameOverlayRenderer64.dll",
-            "GameOverlayRenderer.dll",
-            "extra_dlls/steamclient_extra_x64.dll",
-            "extra_dlls/steamclient_extra_x86.dll",
-        )
-
-        const val VALVE_DIR = "valve-steam"
-        private const val VALVE_PIN = "202601"
-        private const val VALVE_BINS_URL =
-            "https://client-update.akamai.steamstatic.com/bins_win32.zip.23e34a6d4b10596a44561a5100dac5585d2517da"
-        private const val VALVE_BINS_ARCHIVE_SHA256 =
-            "8b712b2a3412a9066b7725f4e1c5cef9a7ca5b187b6585a5b92d25d09df0ba62"
-        private const val VALVE_STEAMCLIENT64_SHA256 =
-            "71b391fe9f3e2006cbc81a5c75eef3eb4186012deabfdb2c8b7e8d4850ecf640"
-        private const val VALVE_STAMP_PATH = "$VALVE_DIR/.ready"
-        private const val VALVE_STAMP_VALUE = "$VALVE_PIN:$VALVE_STEAMCLIENT64_SHA256"
-        private const val DOCKHOST_STAMP_PATH = "$VALVE_DIR/.dockhost-rev"
-        private const val DOCKHOST_STAMP_VALUE = "gui-v2:a349e205f386"
-
-        private val VALVE_ESSENTIAL_FILES = mapOf(
-            "steamclient64.dll" to "steamclient64.dll",
-            "tier0_s64.dll" to "tier0_s64.dll",
-            "vstdlib_s64.dll" to "vstdlib_s64.dll",
-            "steamclient.dll" to "steamclient.dll",
-            "tier0_s.dll" to "tier0_s.dll",
-            "vstdlib_s.dll" to "vstdlib_s.dll",
-            "steam.dll" to "Steam.dll",
-            "steam.signatures" to "steam.signatures",
-            "crashhandler64.dll" to "crashhandler64.dll",
-            "crashhandler.dll" to "crashhandler.dll",
-        )
 
         private const val WRITE_TRUNCATE_MODE =
             ParcelFileDescriptor.MODE_WRITE_ONLY or

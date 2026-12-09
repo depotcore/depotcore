@@ -10,7 +10,7 @@ plugins {
 val publishGroup = System.getenv("GROUP")?.takeIf { it.isNotBlank() } ?: "io.github.depotcore"
 val publishVersion = providers.gradleProperty("depotcore.publishVersion").orNull?.takeIf { it.isNotBlank() }
     ?: System.getenv("VERSION")?.takeIf { it.isNotBlank() }
-    ?: "0.2.0"
+    ?: "0.3.0-alpha.1"
 
 group = publishGroup
 version = publishVersion

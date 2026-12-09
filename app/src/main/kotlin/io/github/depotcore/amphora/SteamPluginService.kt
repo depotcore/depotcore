@@ -27,6 +27,8 @@ import io.github.depotcore.core.SteamDepotDownloader
 import io.github.depotcore.core.SteamException
 import io.github.depotcore.core.SteamGameRecord
 import io.github.depotcore.core.SteamManifestCache
+import io.github.depotcore.launch.offline.ColdClientLaunchPreparer
+import io.github.depotcore.launch.offline.OfflineSteamIdentity
 import io.github.depotcore.steam.AndroidKeystoreCredentialVault
 import io.github.depotcore.steam.JavaSteamDepotSource
 import io.github.depotcore.steam.SteamCatalogRepository
@@ -290,6 +292,17 @@ class SteamPluginService : GameSourcePluginService() {
             return launchPreparerInstance ?: SteamLaunchPreparer(
                 prefs = sharedRuntimePrefs(appCtx),
                 provisioner = SteamRuntimeProvisioner(appCtx),
+                coldClientPreparer = ColdClientLaunchPreparer(
+                    context = appCtx,
+                    identityProvider = {
+                        val creds = sharedVault(appCtx).load()
+                        OfflineSteamIdentity(
+                            accountName = creds?.displayName ?: OfflineSteamIdentity.DEFAULT_ACCOUNT_NAME,
+                            steamId64 = creds?.steamId64?.takeIf { it > 0L }
+                                ?: OfflineSteamIdentity.DEFAULT_OFFLINE_STEAM_ID,
+                        )
+                    },
+                ),
                 vault = sharedVault(appCtx),
                 sessionManager = sharedSessionManager(appCtx),
                 catalog = sharedCatalog(appCtx),

@@ -1,8 +1,10 @@
 package io.github.depotcore.amphora
 
+import io.github.depotcore.launch.offline.ColdClientLaunchPreparer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -58,8 +60,15 @@ class SteamLaunchPreparerTest {
     }
 
     @Test
-    fun `buildColdClientIni emits valid loader sections`() {
-        val ini = SteamLaunchPreparer.buildColdClientIni(
+    fun `bundled valve-runtime JSON parses cleanly and coldClient helper remains wired`() {
+        val asset = File("src/main/assets/${ValveRuntimePack.DEFAULT_ASSET_PATH}")
+        assertTrue("Expected bundled Valve manifest at ${asset.absolutePath}", asset.isFile)
+        val pack = ValveRuntimePack.parse(asset.readText(Charsets.UTF_8))
+        assertEquals("valve-steam", pack.dirName)
+        assertTrue(pack.urls.isNotEmpty())
+        assertEquals("steamclient64.dll", pack.files["steamclient64.dll"])
+
+        val ini = ColdClientLaunchPreparer.buildColdClientIni(
             appId = 588430,
             exeDosPath = """Z:\games\588430\FalloutShelter.exe""",
             runDirDosPath = """Z:\games\588430""",

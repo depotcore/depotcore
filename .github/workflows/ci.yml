@@ -35,13 +35,16 @@ jobs:
             :depotcore-core:testDebugUnitTest \
             :depotcore-steam:testDebugUnitTest \
             :depotcore-amphora:testDebugUnitTest \
+            :depotcore-launch-offline:testDebugUnitTest \
             :app:testDebugUnitTest \
             :depotcore-core:lint \
             :depotcore-steam:lint \
             :depotcore-amphora:lint \
+            :depotcore-launch-offline:lint \
             :app:lint \
             :depotcore-core:assembleRelease \
             :depotcore-steam:assembleRelease \
             :depotcore-amphora:assembleRelease \
+            :depotcore-launch-offline:assembleRelease \
             :app:assembleRelease \
             "${EXTRA[@]}"
