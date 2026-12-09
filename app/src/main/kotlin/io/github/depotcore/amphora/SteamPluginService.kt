@@ -281,7 +281,7 @@ class SteamPluginService : GameSourcePluginService() {
         private val taskExecutor = Executors.newCachedThreadPool { r ->
             Thread(r, "steam-install").apply { isDaemon = true }
         }
-        private val chunkExecutor = Executors.newFixedThreadPool(12) { r ->
+        private val chunkExecutor = Executors.newFixedThreadPool(16) { r ->
             Thread(r, "steam-chunk").apply { isDaemon = true }
         }
 
@@ -367,7 +367,7 @@ class SteamPluginService : GameSourcePluginService() {
                         manifestCache = SteamManifestCache(File(appCtx.cacheDir, "manifest_cache")),
                     ),
                     checkpointStore = store,
-                    maxConcurrentChunks = 10,
+                    maxConcurrentChunks = 14,
                 )
                 AmphoraInstallCoordinator(
                     downloader = downloader,

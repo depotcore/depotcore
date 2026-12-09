@@ -80,6 +80,16 @@ class AmphoraBrokerSink(private val broker: FileBroker) : DepotFileSink {
         broker.open(relPath, mode).close()
     }
 
+    override fun writeTruncated(relPath: String, data: ByteArray) = wrapIpc {
+        val mode = ParcelFileDescriptor.MODE_WRITE_ONLY or
+            ParcelFileDescriptor.MODE_CREATE or
+            ParcelFileDescriptor.MODE_TRUNCATE
+        val pfd = broker.open(relPath, mode)
+        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+            if (data.isNotEmpty()) out.write(data)
+        }
+    }
+
     override fun mkdirs(relPath: String) = wrapIpc {
         if (relPath.isBlank()) return@wrapIpc
         val existing = broker.stat(relPath)

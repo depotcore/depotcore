@@ -51,6 +51,15 @@ interface DepotFileSink {
     fun writeAt(relPath: String, offset: Long, data: ByteArray) {
         openWriteSession(relPath).use { it.writeAt(offset, data) }
     }
+
+    /**
+     * Atomically truncates/creates [relPath] and writes [data] in one step when supported.
+     * Eliminates a separate `createEmptyFile` IPC round-trip on single-chunk files.
+     */
+    fun writeTruncated(relPath: String, data: ByteArray) {
+        createEmptyFile(relPath)
+        if (data.isNotEmpty()) writeAt(relPath, 0L, data)
+    }
 }
 
 /**
@@ -123,6 +132,12 @@ class LocalDirectoryFileSink(private val rootDir: File, private val allocatableO
         val f = resolveExistingOrTarget(relPath)
         f.parentFile?.mkdirs()
         f.writeBytes(ByteArray(0))
+    }
+
+    override fun writeTruncated(relPath: String, data: ByteArray) {
+        val f = resolveExistingOrTarget(relPath)
+        f.parentFile?.mkdirs()
+        f.writeBytes(data)
     }
 
     override fun mkdirs(relPath: String) {
