@@ -192,6 +192,81 @@ class DepotCoreTest {
     }
 
     @Test
+    fun inferBinaryArchAndResolveLaunchTargetsClassifyX86AndX64Accurately() {
+        // 1. Explicit launchEntry.osArch wins immediately.
+        val entries = listOf(
+            SteamLaunchEntry("bin/game32.exe", "bin", emptyList(), "32-bit", "default", "32"),
+            SteamLaunchEntry("bin/game64.exe", "bin", emptyList(), "64-bit", "default", "64"),
+        )
+        assertEquals(
+            SteamBinaryArch.X86,
+            SteamLaunchResolver.inferBinaryArch(exeRelPath = "bin/game32.exe", launchEntries = entries),
+        )
+        assertEquals(
+            SteamBinaryArch.X64,
+            SteamLaunchResolver.inferBinaryArch(exeRelPath = "bin/game64.exe", launchEntries = entries),
+        )
+
+        // 2. Binding of Isaac case: no osArch metadata, steam_api.dll next to exe -> X86.
+        assertEquals(
+            SteamBinaryArch.X86,
+            SteamLaunchResolver.inferBinaryArch(
+                exeRelPath = "isaac-ng.exe",
+                installedFiles = listOf("isaac-ng.exe", "steam_api.dll", "resources/packed/afterbirth.a"),
+            ),
+        )
+
+        // 3. Same-directory steam_api64.dll beats unrelated redist steam_api.dll elsewhere.
+        assertEquals(
+            SteamBinaryArch.X64,
+            SteamLaunchResolver.inferBinaryArch(
+                exeRelPath = "bin/x64/witcher3.exe",
+                installedFiles = listOf(
+                    "bin/x64/witcher3.exe",
+                    "bin/x64/steam_api64.dll",
+                    "REDlauncher/steam_api.dll",
+                ),
+            ),
+        )
+
+        // 4. Whole-tree unambiguous steam_api64.dll (Unity Plugins layout) -> X64.
+        assertEquals(
+            SteamBinaryArch.X64,
+            SteamLaunchResolver.inferBinaryArch(
+                exeRelPath = "FalloutShelter.exe",
+                installedFiles = listOf(
+                    "FalloutShelter.exe",
+                    "FalloutShelter_Data/Plugins/steam_api64.dll",
+                ),
+            ),
+        )
+
+        // 5. Ambiguous dual-arch steam_api DLLs fall back to depot osArch.
+        assertEquals(
+            SteamBinaryArch.X64,
+            SteamLaunchResolver.inferBinaryArch(
+                exeRelPath = "Game.exe",
+                installedFiles = listOf(
+                    "Game.exe",
+                    "Plugins/x86/steam_api.dll",
+                    "Plugins/x86_64/steam_api64.dll",
+                ),
+                depots = listOf(SteamDepotSpec(1, 10, 1L, 100L, 50L, osArch = "64")),
+            ),
+        )
+
+        // 6. resolveLaunchTargets carries inferred binaryArch onto SteamLaunchTarget.
+        val targets = SteamLaunchResolver.resolveLaunchTargets(
+            launchEntries = listOf(SteamLaunchEntry("isaac-ng.exe", null, emptyList(), "Isaac", "default", null)),
+            gameTitle = "The Binding of Isaac: Rebirth",
+            installedFiles = listOf("isaac-ng.exe", "steam_api.dll"),
+            installedDirs = emptySet(),
+        )
+        assertEquals(1, targets.size)
+        assertEquals(SteamBinaryArch.X86, targets.first().binaryArch)
+    }
+
+    @Test
     fun downloaderHandlesCaseInsensitiveMergeEmptyDirsDlcSkipDeltaAndVerify() {
         val gameDir = tmp.newFolder("game-root")
         val checkpointsDir = tmp.newFolder("checkpoints")

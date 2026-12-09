@@ -360,6 +360,7 @@ class SteamDepotDownloader(
                     gameTitle = game.title,
                     installedFiles = allFilesMap.keys,
                     installedDirs = allDirsSet,
+                    depots = branch.depots,
                 )
                 if (targets.isEmpty()) {
                     throw SteamException(

@@ -22,6 +22,7 @@ import io.github.depotcore.core.DepotFileSink
 import io.github.depotcore.core.LocalDirectoryFileSink
 import io.github.depotcore.core.SinkDisconnectedException
 import io.github.depotcore.core.SteamArtworkUrls
+import io.github.depotcore.core.SteamBinaryArch
 import io.github.depotcore.core.SteamBranchSpec
 import io.github.depotcore.core.SteamChunkCodec
 import io.github.depotcore.core.SteamDepotDownloader
@@ -190,6 +191,8 @@ class SteamPluginTest {
             val replayed = replayCb.awaitTerminal()
             assertEquals(InstallState.STATUS_DONE, replayed.status)
             assertEquals(branchV1.buildToken, replayed.result!!.buildToken)
+            assertEquals(SteamBinaryArch.X64, restartedStore.findBinaryArch(10100, 1000, "bin/game.exe"))
+            assertNull(restartedStore.findBinaryArch(20200, 1000, "bin/game.exe"))
 
             // Convergent re-install with same buildToken (verify=false) skips all downloads
             val chunksBeforeConverge = source.downloadedChunks.get()

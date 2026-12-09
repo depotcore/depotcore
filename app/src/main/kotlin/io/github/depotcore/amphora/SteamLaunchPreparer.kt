@@ -9,6 +9,7 @@ import build.amphora.plugin.LaunchRegEntry
 import build.amphora.plugin.PluginError
 import build.amphora.plugin.PluginException
 import build.amphora.plugin.pluginError
+import io.github.depotcore.core.SteamBinaryArch
 import io.github.depotcore.core.SteamGameRecord
 import io.github.depotcore.core.SteamLaunchResolver
 import io.github.depotcore.launch.offline.ColdClientLaunchPreparer
@@ -32,19 +33,35 @@ internal class SteamLaunchPreparer(
     private val vault: CredentialVault,
     private val sessionManager: SteamSessionManager,
     private val catalog: SteamCatalogRepository,
+    private val installStore: SteamInstallStore? = null,
 ) {
-    fun prepare(req: LaunchPrepareRequest, runtimeDir: FileBroker, sessionDir: FileBroker): LaunchPlan? {
+    fun prepare(
+        callerUid: Int,
+        req: LaunchPrepareRequest,
+        runtimeDir: FileBroker,
+        sessionDir: FileBroker,
+    ): LaunchPlan? {
         val appId = req.sourceGameId?.toIntOrNull()?.takeIf { it > 0 } ?: return null
         return when (prefs.mode) {
             SteamRuntimeMode.DIRECT -> null
             SteamRuntimeMode.OFFLINE_COLDCLIENT -> {
-                val entitledDlcs = catalog.getCachedGame(appId)?.ownedDlcIds.orEmpty().associateWith { "DLC $it" }
+                val cachedGame = catalog.getCachedGame(appId)
+                val entitledDlcs = cachedGame?.ownedDlcIds.orEmpty().associateWith { "DLC $it" }
+                val loaderArch = installStore?.findBinaryArch(callerUid, appId, req.exeRelPath)
+                    ?: SteamLaunchResolver.inferBinaryArch(
+                        exeRelPath = req.exeRelPath,
+                        launchEntries = cachedGame?.launchEntries.orEmpty(),
+                        depots = cachedGame?.defaultBranch?.depots.orEmpty(),
+                    )
+                    ?: SteamBinaryArch.X64
                 coldClientPreparer.prepare(
                     appId = appId,
                     req = req,
                     runtimeDir = runtimeDir,
                     entitledDlcs = entitledDlcs,
                     spoofOverlayEnabled = prefs.shouldSpoofOverlay(appId),
+                    loaderArch = loaderArch,
+                    injectStubPatch = true,
                 )
             }
             SteamRuntimeMode.ONLINE_DOCKHOST -> prepareDockhost(appId, req, runtimeDir, sessionDir)

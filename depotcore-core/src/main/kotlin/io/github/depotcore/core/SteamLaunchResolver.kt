@@ -64,12 +64,72 @@ object SteamLaunchResolver {
         }
     }
 
+    /**
+     * Infers whether a Windows launch target is 32-bit ([SteamBinaryArch.X86]) or 64-bit
+     * ([SteamBinaryArch.X64]) using available Steam metadata and manifest file lists:
+     * 1. Explicit `osArch` on the matching [SteamLaunchEntry] (`"32"` / `"64"`).
+     * 2. `steam_api.dll` vs `steam_api64.dll` in the same directory as [exeRelPath].
+     * 3. `steam_api.dll` vs `steam_api64.dll` anywhere in [installedFiles] when unambiguous.
+     * 4. Unambiguous `osArch` across [depots].
+     *
+     * Returns `null` when evidence is absent or ambiguous (callers typically default to [SteamBinaryArch.X64]).
+     */
+    fun inferBinaryArch(
+        exeRelPath: String? = null,
+        launchEntries: List<SteamLaunchEntry> = emptyList(),
+        installedFiles: Collection<String> = emptyList(),
+        depots: List<SteamDepotSpec> = emptyList(),
+    ): SteamBinaryArch? {
+        val normExe = exeRelPath?.replace('\\', '/')?.trimStart('/')?.lowercase(Locale.ROOT).orEmpty()
+        if (normExe.isNotEmpty() && launchEntries.isNotEmpty()) {
+            val matchedEntry = launchEntries.firstOrNull {
+                it.exeRelPath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT) == normExe
+            }
+            SteamBinaryArch.fromWireName(matchedEntry?.osArch)?.let { return it }
+        }
+
+        if (installedFiles.isNotEmpty()) {
+            val normalizedFiles = installedFiles.map { it.replace('\\', '/').trimStart('/') }
+            if (normExe.isNotEmpty()) {
+                val exeDir = normExe.substringBeforeLast('/', missingDelimiterValue = "")
+                var sameDir32 = false
+                var sameDir64 = false
+                for (path in normalizedFiles) {
+                    val lower = path.lowercase(Locale.ROOT)
+                    val dir = lower.substringBeforeLast('/', missingDelimiterValue = "")
+                    if (dir != exeDir) continue
+                    val name = lower.substringAfterLast('/')
+                    if (name == "steam_api.dll") sameDir32 = true
+                    if (name == "steam_api64.dll") sameDir64 = true
+                }
+                if (sameDir32 && !sameDir64) return SteamBinaryArch.X86
+                if (sameDir64 && !sameDir32) return SteamBinaryArch.X64
+            }
+
+            var any32 = false
+            var any64 = false
+            for (path in normalizedFiles) {
+                val name = path.substringAfterLast('/').lowercase(Locale.ROOT)
+                if (name == "steam_api.dll") any32 = true
+                if (name == "steam_api64.dll") any64 = true
+            }
+            if (any32 && !any64) return SteamBinaryArch.X86
+            if (any64 && !any32) return SteamBinaryArch.X64
+        }
+
+        val depotArches = depots.mapNotNullTo(LinkedHashSet()) { SteamBinaryArch.fromWireName(it.osArch) }
+        if (depotArches.size == 1) return depotArches.first()
+
+        return null
+    }
+
     /** Builds validated [SteamLaunchTarget] list matching existing files inside the installed directory. */
     fun resolveLaunchTargets(
         launchEntries: List<SteamLaunchEntry>,
         gameTitle: String,
         installedFiles: Collection<String>,
         installedDirs: Set<String>,
+        depots: List<SteamDepotSpec> = emptyList(),
     ): List<SteamLaunchTarget> {
         val fileByLower = LinkedHashMap<String, String>()
         for (f in installedFiles) {
@@ -97,6 +157,12 @@ object SteamLaunchResolver {
                 args = entry.args,
                 label = entry.description?.takeIf { it.isNotBlank() } ?: gameTitle,
                 primary = matched.isEmpty(),
+                binaryArch = inferBinaryArch(
+                    exeRelPath = actualExe,
+                    launchEntries = launchEntries,
+                    installedFiles = installedFiles,
+                    depots = depots,
+                ),
             )
         }
 
@@ -110,6 +176,12 @@ object SteamLaunchResolver {
                 args = emptyList(),
                 label = gameTitle,
                 primary = true,
+                binaryArch = inferBinaryArch(
+                    exeRelPath = picked,
+                    launchEntries = launchEntries,
+                    installedFiles = installedFiles,
+                    depots = depots,
+                ),
             ),
         )
     }

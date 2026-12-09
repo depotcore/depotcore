@@ -15,6 +15,7 @@ import io.github.depotcore.core.DepotDownloadProgress
 import io.github.depotcore.core.DepotDownloadResult
 import io.github.depotcore.core.DepotDownloadStatus
 import io.github.depotcore.core.DepotFileSink
+import io.github.depotcore.core.SteamBinaryArch
 import io.github.depotcore.core.SteamBranchSpec
 import io.github.depotcore.core.SteamDepotDownloader
 import io.github.depotcore.core.SteamException
@@ -54,6 +55,10 @@ class AmphoraInstallCoordinator(
 
     fun isRunning(installId: String): Boolean =
         tasks.values.any { it.handle.taskId == installId && !it.handle.isTerminal() }
+
+    /** Looks up the persisted binary architecture recorded for a completed install of `(callerUid, appId)`. */
+    fun findInstalledBinaryArch(callerUid: Int, appId: Int, exeRelPath: String? = null): SteamBinaryArch? =
+        store.findBinaryArch(callerUid, appId, exeRelPath)
 
     fun start(
         callerUid: Int,
@@ -260,7 +265,14 @@ class AmphoraInstallCoordinator(
                     bytesDone = record.bytesTotal,
                     filesDone = record.filesTotal,
                     resultTargets = result.launchTargets.map {
-                        StoredLaunchTarget(it.exeRelPath, it.workingDirRel, it.args, it.label, it.primary)
+                        StoredLaunchTarget(
+                            exeRelPath = it.exeRelPath,
+                            workingDirRel = it.workingDirRel,
+                            args = it.args,
+                            label = it.label,
+                            primary = it.primary,
+                            binaryArch = it.binaryArch,
+                        )
                     },
                     resultSizeBytes = result.sizeBytes,
                     errorCode = null,

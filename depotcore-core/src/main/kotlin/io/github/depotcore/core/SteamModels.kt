@@ -43,6 +43,21 @@ data class SteamLaunchEntry(
     val launchOptionKey: Int = 0,
 )
 
+/** Windows executable bitness inferred from AppInfo launch metadata, manifests, or depots. */
+enum class SteamBinaryArch(val wireName: String) {
+    X86("x86"),
+    X64("x64"),
+    ;
+
+    companion object {
+        fun fromWireName(raw: String?): SteamBinaryArch? = when (raw?.trim()?.lowercase()) {
+            "x86", "32", "win32", "i386" -> X86
+            "x64", "64", "win64", "amd64", "x86_64" -> X64
+            else -> null
+        }
+    }
+}
+
 /** Validated launch target matching an actual installed `.exe` inside the game tree. */
 data class SteamLaunchTarget(
     val exeRelPath: String,
@@ -50,6 +65,7 @@ data class SteamLaunchTarget(
     val args: List<String>,
     val label: String,
     val primary: Boolean,
+    val binaryArch: SteamBinaryArch? = null,
 )
 
 /** Candidate Steam CDN artwork URLs ordered from highest quality/localized to legacy fallbacks. */
@@ -129,4 +145,6 @@ data class DepotDownloadResult(
     val buildToken: String,
     val sizeBytes: Long,
     val launchTargets: List<SteamLaunchTarget>,
+    val binaryArch: SteamBinaryArch? = launchTargets.firstOrNull { it.primary }?.binaryArch
+        ?: launchTargets.firstNotNullOfOrNull { it.binaryArch },
 )

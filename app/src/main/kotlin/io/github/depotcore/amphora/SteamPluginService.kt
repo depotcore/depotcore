@@ -226,7 +226,7 @@ class SteamPluginService : GameSourcePluginService() {
         sessionDir: FileBroker,
     ): LaunchPlan? = translateSdkErrors {
         requireApprovedHost(callerUid)
-        launchPreparer.prepare(req, runtimeDir, sessionDir)
+        launchPreparer.prepare(callerUid, req, runtimeDir, sessionDir)
     }
 
     override fun onSessionEnded(callerUid: Int, sessionId: String, sourceGameId: String) {
@@ -273,9 +273,16 @@ class SteamPluginService : GameSourcePluginService() {
 
         private var sessionManager: SteamSessionManager? = null
         private var catalogRepo: SteamCatalogRepository? = null
+        private var installStoreInstance: SteamInstallStore? = null
         private var installCoordinator: AmphoraInstallCoordinator? = null
         private var launchPreparerInstance: SteamLaunchPreparer? = null
         private var hostApprovalsInstance: HostApprovals? = null
+
+        @Synchronized
+        internal fun sharedInstallStore(context: Context): SteamInstallStore =
+            installStoreInstance ?: SteamInstallStore(File(context.applicationContext.filesDir, "installs.json")).also {
+                installStoreInstance = it
+            }
 
         internal fun sharedRuntimePrefs(context: Context): SteamRuntimePrefs =
             SteamRuntimePrefs(context.applicationContext)
@@ -306,6 +313,7 @@ class SteamPluginService : GameSourcePluginService() {
                 vault = sharedVault(appCtx),
                 sessionManager = sharedSessionManager(appCtx),
                 catalog = sharedCatalog(appCtx),
+                installStore = sharedInstallStore(appCtx),
             ).also { launchPreparerInstance = it }
         }
 
@@ -336,7 +344,7 @@ class SteamPluginService : GameSourcePluginService() {
         internal fun sharedCoordinator(context: Context): AmphoraInstallCoordinator {
             val appCtx = context.applicationContext
             return installCoordinator ?: run {
-                val store = SteamInstallStore(File(appCtx.filesDir, "installs.json"))
+                val store = sharedInstallStore(appCtx)
                 val downloader = SteamDepotDownloader(
                     taskExecutor = taskExecutor,
                     chunkExecutor = chunkExecutor,

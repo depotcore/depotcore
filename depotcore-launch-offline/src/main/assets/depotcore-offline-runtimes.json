@@ -10,10 +10,16 @@
     "extractPrefix": "release/steamclient_experimental/",
     "dirName": "coldclient",
     "loaderExeRel": "steamclient_loader_x64.exe",
-    "minExtractedFiles": 4,
+    "loaderExe32Rel": "steamclient_loader_x86.exe",
+    "extraDllsDirRel": "extra_dlls",
+    "minExtractedFiles": 6,
     "requiredFiles": [
       "steamclient_loader_x64.exe",
-      "steamclient64.dll"
+      "steamclient_loader_x86.exe",
+      "steamclient64.dll",
+      "steamclient.dll",
+      "extra_dlls/steamclient_extra_x64.dll",
+      "extra_dlls/steamclient_extra_x86.dll"
     ],
     "files": [
       "steamclient_loader_x64.exe",

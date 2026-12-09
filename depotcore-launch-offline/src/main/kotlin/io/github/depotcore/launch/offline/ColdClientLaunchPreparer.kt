@@ -5,6 +5,7 @@ import build.amphora.plugin.FileBroker
 import build.amphora.plugin.LaunchEnvVar
 import build.amphora.plugin.LaunchPlan
 import build.amphora.plugin.LaunchPrepareRequest
+import io.github.depotcore.core.SteamBinaryArch
 import io.github.depotcore.core.SteamLaunchResolver
 
 /** Offline player identity exposed to the game through `configs.user.ini`. */
@@ -41,6 +42,8 @@ class ColdClientLaunchPreparer(
         runtimeDir: FileBroker,
         entitledDlcs: Map<Int, String> = emptyMap(),
         spoofOverlayEnabled: Boolean = false,
+        loaderArch: SteamBinaryArch = SteamBinaryArch.X64,
+        injectStubPatch: Boolean = true,
     ): LaunchPlan {
         require(appId > 0) { "appId must be positive: $appId" }
         provisioner.ensureInstalled(runtimeDir)
@@ -54,10 +57,23 @@ class ColdClientLaunchPreparer(
         val runDirDos = if (workWinRel.isEmpty()) gameDosDir else "$gameDosDir\\$workWinRel"
 
         val base = provisioner.pack.dirName
+        val extraDirRel = provisioner.pack.extraDllsDirRel?.trim()?.trim('/')?.takeIf { it.isNotEmpty() }
+        val dllsToInjectFolder = if (injectStubPatch && extraDirRel != null &&
+            hasExtraStubDll(runtimeDir, base, extraDirRel, loaderArch)
+        ) {
+            extraDirRel
+        } else {
+            ""
+        }
         ColdClientProvisioner.writeText(
             runtimeDir,
             "$base/ColdClientLoader.ini",
-            buildColdClientIni(appId = appId, exeDosPath = exeFullDos, runDirDosPath = runDirDos),
+            buildColdClientIni(
+                appId = appId,
+                exeDosPath = exeFullDos,
+                runDirDosPath = runDirDos,
+                dllsToInjectFolder = dllsToInjectFolder,
+            ),
         )
         ColdClientProvisioner.writeText(runtimeDir, "$base/steam_settings/steam_appid.txt", "$appId\n")
         ColdClientProvisioner.writeText(
@@ -83,9 +99,16 @@ class ColdClientLaunchPreparer(
             runCatching { runtimeDir.delete(overlayMarkerPath, recursive = false) }
         }
 
+        val chosenLoaderRel = provisioner.pack.loaderExeRelFor(loaderArch)
+        val loaderRel = if (runtimeDir.stat("$base/$chosenLoaderRel") != null) {
+            chosenLoaderRel
+        } else {
+            provisioner.pack.loaderExeRel
+        }
+
         return LaunchPlan().apply {
             executableBase = LaunchPlan.BASE_RUNTIME
-            executableRelPath = "$base/${provisioner.pack.loaderExeRel}"
+            executableRelPath = "$base/$loaderRel"
             workingDirBase = LaunchPlan.BASE_RUNTIME
             workingDirRelPath = base
             env = listOf(
@@ -95,8 +118,29 @@ class ColdClientLaunchPreparer(
         }
     }
 
+    private fun hasExtraStubDll(
+        runtimeDir: FileBroker,
+        base: String,
+        extraDirRel: String,
+        loaderArch: SteamBinaryArch,
+    ): Boolean {
+        val preferred = when (loaderArch) {
+            SteamBinaryArch.X86 -> "$base/$extraDirRel/steamclient_extra_x86.dll"
+            SteamBinaryArch.X64 -> "$base/$extraDirRel/steamclient_extra_x64.dll"
+        }
+        return runtimeDir.stat(preferred) != null ||
+            runtimeDir.stat("$base/$extraDirRel/steamclient_extra_x64.dll") != null ||
+            runtimeDir.stat("$base/$extraDirRel/steamclient_extra_x86.dll") != null
+    }
+
     companion object {
-        fun buildColdClientIni(appId: Int, exeDosPath: String, runDirDosPath: String): String = buildString {
+        fun buildColdClientIni(
+            appId: Int,
+            exeDosPath: String,
+            runDirDosPath: String,
+            dllsToInjectFolder: String = "",
+        ): String = buildString {
+            val cleanExtraDir = dllsToInjectFolder.replace('\n', ' ').replace('\r', ' ').trim()
             appendLine("[SteamClient]")
             appendLine("Exe=$exeDosPath")
             appendLine("ExeRunDir=$runDirDosPath")
@@ -108,7 +152,7 @@ class ColdClientLaunchPreparer(
             appendLine("[Injection]")
             appendLine("ForceInjectSteamClient=0")
             appendLine("ForceInjectGameOverlayRenderer=0")
-            appendLine("DllsToInjectFolder=")
+            appendLine("DllsToInjectFolder=$cleanExtraDir")
             appendLine("IgnoreInjectionError=1")
             appendLine("IgnoreLoaderArchDifference=1")
             appendLine()

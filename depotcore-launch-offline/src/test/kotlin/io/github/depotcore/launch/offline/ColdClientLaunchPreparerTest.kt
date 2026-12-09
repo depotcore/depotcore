@@ -1,6 +1,7 @@
 package io.github.depotcore.launch.offline
 
 import com.sun.net.httpserver.HttpServer
+import io.github.depotcore.core.SteamBinaryArch
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,7 +27,14 @@ class ColdClientLaunchPreparerTest {
         assertEquals(1, manifest.schemaVersion)
         assertEquals("coldclient", manifest.coldClient.dirName)
         assertEquals("steamclient_loader_x64.exe", manifest.coldClient.loaderExeRel)
+        assertEquals("steamclient_loader_x86.exe", manifest.coldClient.loaderExe32Rel)
+        assertEquals("extra_dlls", manifest.coldClient.extraDllsDirRel)
+        assertEquals("steamclient_loader_x64.exe", manifest.coldClient.loaderExeRelFor(SteamBinaryArch.X64))
+        assertEquals("steamclient_loader_x86.exe", manifest.coldClient.loaderExeRelFor(SteamBinaryArch.X86))
         assertTrue(manifest.coldClient.urls.isNotEmpty())
+        assertTrue(manifest.coldClient.requiredFiles.contains("steamclient_loader_x86.exe"))
+        assertTrue(manifest.coldClient.requiredFiles.contains("steamclient.dll"))
+        assertTrue(manifest.coldClient.requiredFiles.contains("extra_dlls/steamclient_extra_x86.dll"))
         assertTrue(manifest.coldClient.files.contains("steamclient_loader_x64.exe"))
         assertTrue(manifest.coldClient.files.contains("steamclient64.dll"))
     }
@@ -37,10 +45,19 @@ class ColdClientLaunchPreparerTest {
             appId = 588430,
             exeDosPath = """Z:\games\588430\FalloutShelter.exe""",
             runDirDosPath = """Z:\games\588430""",
+            dllsToInjectFolder = "extra_dlls",
         )
         assertTrue(ini.contains("Exe=Z:\\games\\588430\\FalloutShelter.exe"))
         assertTrue(ini.contains("AppId=588430"))
         assertTrue(ini.contains("ForceInjectSteamClient=0"))
+        assertTrue(ini.contains("DllsToInjectFolder=extra_dlls"))
+
+        val plainIni = ColdClientLaunchPreparer.buildColdClientIni(
+            appId = 588430,
+            exeDosPath = """Z:\games\588430\FalloutShelter.exe""",
+            runDirDosPath = """Z:\games\588430""",
+        )
+        assertTrue(plainIni.contains("DllsToInjectFolder=\n"))
 
         val userIni = ColdClientLaunchPreparer.buildGbeUserIni("Alex\nBob", 76561198012345678L, "schinese")
         assertTrue(userIni.contains("account_name=Alex Bob"))

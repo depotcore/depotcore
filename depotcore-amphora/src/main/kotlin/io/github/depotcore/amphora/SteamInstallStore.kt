@@ -6,9 +6,11 @@ import build.amphora.plugin.LaunchTargetSpec
 import build.amphora.plugin.PluginError
 import io.github.depotcore.core.ChunkCheckpointStore
 import io.github.depotcore.core.FileChunkCheckpointStore
+import io.github.depotcore.core.SteamBinaryArch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 /** Persisted snapshot of one Steam install task for crash/restart recovery (`attachInstall`). */
 data class StoredSteamInstall(
@@ -72,6 +74,7 @@ data class StoredLaunchTarget(
     val args: List<String>,
     val label: String,
     val primary: Boolean,
+    val binaryArch: SteamBinaryArch? = null,
 ) {
     fun toParcelable(): LaunchTargetSpec = LaunchTargetSpec().apply {
         exeRelPath = this@StoredLaunchTarget.exeRelPath
@@ -119,6 +122,30 @@ class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.
         if (removed) saveToDiskLocked()
         clearChunkState(installId)
         removed
+    }
+
+    /**
+     * Looks up the persisted [SteamBinaryArch] for the most recent completed install of
+     * `(callerUid, appId)`, matching [exeRelPath] when supplied or falling back to the primary target.
+     */
+    fun findBinaryArch(callerUid: Int, appId: Int, exeRelPath: String? = null): SteamBinaryArch? = synchronized(lock) {
+        val normExe = exeRelPath?.replace('\\', '/')?.trimStart('/')?.lowercase(Locale.ROOT).orEmpty()
+        val matching = records.values.reversed().filter {
+            it.callerUid == callerUid &&
+                it.appId == appId &&
+                it.status == InstallState.STATUS_DONE &&
+                it.resultTargets.isNotEmpty()
+        }
+        for (rec in matching) {
+            if (normExe.isNotEmpty()) {
+                rec.resultTargets.firstOrNull {
+                    it.exeRelPath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT) == normExe
+                }?.binaryArch?.let { return@synchronized it }
+            }
+            rec.resultTargets.firstOrNull { it.primary }?.binaryArch?.let { return@synchronized it }
+            rec.resultTargets.firstNotNullOfOrNull { it.binaryArch }?.let { return@synchronized it }
+        }
+        null
     }
 
     private fun loadFromDisk() {
@@ -181,6 +208,7 @@ class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.
                     put("args", argArr)
                     put("label", t.label)
                     put("primary", t.primary)
+                    t.binaryArch?.let { put("binaryArch", it.wireName) }
                 },
             )
         }
@@ -211,6 +239,7 @@ class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.
                     args = args,
                     label = t.optString("label", ""),
                     primary = t.optBoolean("primary", false),
+                    binaryArch = SteamBinaryArch.fromWireName(t.optString("binaryArch", "")),
                 )
             }
         }
