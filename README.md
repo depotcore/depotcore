@@ -1,6 +1,6 @@
 # DepotCore
 
-Modular Android/Kotlin game-depot SDKs and a reference multi-source companion plugin APK for [Amphora](https://github.com/amphora-build/amphora) (Plugin Protocol v1.0).
+Modular Android/Kotlin game-depot SDKs and a reference multi-source companion plugin APK for [Amphora](https://github.com/amphora-build/amphora) (Plugin Protocol v1.1).
 
 > Unofficial community project, not affiliated with Valve Corporation or any storefront. Legitimate owned / free-to-play licenses only — zero DRM bypass, zero credential proxying.
 
@@ -16,7 +16,7 @@ Dependencies strictly flow in one direction:
 |---|---|---|---|
 | `:depotcore-core` | `io.github.depotcore:depotcore-core:0.2.0` | `io.github.depotcore.core` | Zero-account, zero-JavaSteam, zero-Ktor depot engine: convergent downloader (`SteamDepotDownloader`), pure Kotlin chunk codec (AES-256-ECB/CBC, Valve Adler-32, VZip LZMA, VZstd 16 KB aligned, ZIP, SHA-1), `DepotFileSink` / `LocalDirectoryFileSink`, `ChunkCheckpointStore`, byte-level `SteamManifestCache`, and `SteamLaunchResolver` / `ExePicker`. |
 | `:depotcore-steam` | `io.github.depotcore:depotcore-steam:0.2.0` | `io.github.depotcore.steam` | Optional Steam account layer built on JavaSteam 1.8.0 (MIT): CM session & QR/password auth (`SteamSessionManager`), `AndroidKeystoreCredentialVault`, PICS catalog & disk VDF cache (`SteamCatalogRepository`, `SteamAppInfoParser`, `SteamPicsCache`), `SteamStoreHttpClient`, and `JavaSteamDepotSource`. |
-| `:app` | *(not published)* | `io.github.depotcore.amphora` | Reference Amphora Plugin Protocol v1.0 companion APK (`CATALOG \| INSTALL \| SEARCH \| FEEDS`, zero storage permissions). |
+| `:app` | *(not published)* | `io.github.depotcore.amphora` | Reference Amphora Plugin Protocol v1.1 companion APK (`CATALOG \| INSTALL \| SEARCH \| FEEDS \| LAUNCH_PREPARE`, zero storage permissions, bidirectional caller host-authorization gate). |
 
 ## Highlights
 
@@ -28,6 +28,9 @@ Dependencies strictly flow in one direction:
   - `api(project(":depotcore-core"))` exposes core models and downloader types seamlessly.
   - Persistent PICS VDF cache keyed by `changeNumber`, mutually exclusive `osarch` 64-bit / 32-bit depot filtering, strict DLC entitlement filtering (`dlcappid` + `extended.listofdlc`), `depotfromapp`, `sharedinstall` skipping, localized hashed artwork.
   - Lazy `CDNAuthToken` (requested on HTTP 401/403 only), warm top-4 CDN server pool, Valve SteamPipe origin cold-chunk HTTP 503 hydration retry window (up to 95s without quarantining healthy edge servers).
+- **Companion Plugin Security & Launch Runtime (`:app`)**:
+  - **Bidirectional Host Authorization (`HostApprovals`)**: Because `SteamPluginService` is exported for third-party hosts, every Binder method except `onHandshake` enforces caller-UID authorization via persisted `(packageName, certSha256)` user approvals verified with `PackageManager.hasSigningCertificate(..., SHA256)` (auto-trusting co-signed builds via `SIGNATURE_MATCH` and requiring all packages in a shared UID to be approved). Unapproved callers receive `STATE_NEEDS_SETUP` with `accountName = null` and an explicit approval prompt in `SteamSetupActivity`.
+  - **Selectable Steam Launch Modes**: Supports Online Headless Steam (`dockhost-x86_64.exe` + official `steamclient(64).dll`), Offline Lightweight (`ColdClientLoader`), and Direct Launch via Plugin Protocol v1.1 `LAUNCH_PREPARE`.
 
 ## Consuming from Maven Central
 
