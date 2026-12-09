@@ -192,6 +192,70 @@ class DepotCoreTest {
     }
 
     @Test
+    fun storeSearchResolvesLocalizedCountryAndParsesInfiniteSearchHtml() {
+        assertEquals(StoreSearchLocale("schinese", "CN"), SteamStoreSearch.resolveLocale("戴森球", "zh-CN"))
+        assertEquals(StoreSearchLocale("schinese", "CN"), SteamStoreSearch.resolveLocale("戴森球", "en-US"))
+        assertEquals(StoreSearchLocale("tchinese", "TW"), SteamStoreSearch.resolveLocale("戴森球", "zh-TW"))
+        assertEquals(StoreSearchLocale("japanese", "JP"), SteamStoreSearch.resolveLocale("エルデンリング", "en-US"))
+        assertEquals(StoreSearchLocale("koreana", "KR"), SteamStoreSearch.resolveLocale("던전", "en-US"))
+        assertEquals(StoreSearchLocale("schinese", "CN"), SteamStoreSearch.resolveLocale("Hollow Knight", "zh-CN"))
+        assertEquals(StoreSearchLocale("english", "US"), SteamStoreSearch.resolveLocale("Hollow Knight", "en-US"))
+
+        val html = """
+            <a data-ds-appid="1366540" class="search_result_row ds_collapse_flag">
+              <div class="search_capsule"><img src="https://cdn.example/1366540.jpg"></div>
+              <div class="search_name"><span class="title">戴森球计划 &amp; More</span></div>
+              <div class="search_platforms"><span class="platform_img win"></span></div>
+              <div class="search_price_discount_combined" data-price-final="5600">
+                <div class="discount_final_price">¥56.00</div>
+              </div>
+            </a>
+            <a data-ds-appid="588430" class="search_result_row ds_collapse_flag">
+              <div class="search_capsule"><img src="https://cdn.example/588430.jpg"></div>
+              <div class="search_name"><span class="title">Fallout Shelter</span></div>
+              <div class="search_platforms"><span class="platform_img win"></span></div>
+              <div class="search_price_discount_combined" data-price-final="0">
+                <div class="discount_final_price free">免费</div>
+              </div>
+            </a>
+            <a data-ds-appid="999999" class="search_result_row ds_collapse_flag">
+              <div class="search_name"><span class="title">Mac Only App</span></div>
+              <div class="search_platforms"><span class="platform_img mac"></span></div>
+              <div class="search_price_discount_combined" data-price-final="0"></div>
+            </a>
+        """.trimIndent()
+        val payload = org.json.JSONObject().apply {
+            put("success", 1)
+            put("total_count", 50)
+            put("results_html", html)
+        }.toString()
+
+        val page = SteamStoreSearch.parseInfiniteSearchJson(payload, requestedStart = 0)
+        assertNotNull(page)
+        assertEquals(50, page!!.totalCount)
+        assertEquals(3, page.nextStart)
+        assertEquals(3, page.items.size)
+
+        val dsp = page.items[0]
+        assertEquals(1366540, dsp.appId)
+        assertEquals("戴森球计划 & More", dsp.title)
+        assertEquals("¥56.00", dsp.priceDisplay)
+        assertFalse(dsp.isFree)
+        assertTrue(dsp.windowsSupported)
+        assertEquals("https://cdn.example/1366540.jpg", dsp.coverUrl)
+
+        val fs = page.items[1]
+        assertEquals(588430, fs.appId)
+        assertTrue(fs.isFree)
+        assertNull(fs.priceDisplay)
+
+        val mac = page.items[2]
+        assertFalse(mac.windowsSupported)
+        assertFalse(mac.isFree)
+        assertNull(mac.priceDisplay)
+    }
+
+    @Test
     fun inferBinaryArchAndResolveLaunchTargetsClassifyX86AndX64Accurately() {
         // 1. Explicit launchEntry.osArch wins immediately.
         val entries = listOf(

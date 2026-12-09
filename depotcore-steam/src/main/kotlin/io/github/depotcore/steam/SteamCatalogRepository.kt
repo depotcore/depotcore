@@ -10,6 +10,7 @@ import io.github.depotcore.core.SteamErrorCode
 import io.github.depotcore.core.SteamException
 import io.github.depotcore.core.SteamGameRecord
 import io.github.depotcore.core.SteamLaunchResolver
+import io.github.depotcore.core.SteamStoreSearch
 import io.github.depotcore.core.StoreItemHit
 import java.io.File
 import java.util.Locale
@@ -314,10 +315,22 @@ class SteamCatalogRepository(
         }
     }
 
-    fun searchGames(query: String, localeTag: String): List<SteamGameRecord> {
-        val lang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
-        val hits = storeHttp.searchStore(query, language = lang)
-        return mapStoreHits(hits)
+    fun searchGames(query: String, localeTag: String): List<SteamGameRecord> =
+        searchGamesPage(query = query, localeTag = localeTag, start = 0).first
+
+    fun searchGamesPage(
+        query: String,
+        localeTag: String,
+        start: Int = 0,
+        pageSize: Int = SteamStoreSearch.DEFAULT_PAGE_SIZE,
+    ): Pair<List<SteamGameRecord>, Int?> {
+        val page = storeHttp.searchStorePage(
+            query = query,
+            localeTag = localeTag,
+            start = start,
+            count = pageSize,
+        )
+        return mapStoreHits(page.items) to page.nextStart
     }
 
     fun getFeedGames(feedId: String, localeTag: String): List<SteamGameRecord> {
@@ -326,8 +339,12 @@ class SteamCatalogRepository(
             return lib.filter { it.lastPlayedEpochSec > 0L || it.playtimeMinutes > 0 }
                 .sortedByDescending { it.lastPlayedEpochSec }
         }
-        val lang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
-        val hits = storeHttp.fetchFeaturedFeed(feedId, language = lang)
+        val locale = SteamStoreSearch.resolveLocale("", localeTag)
+        val hits = storeHttp.fetchFeaturedFeed(
+            feedId = feedId,
+            language = locale.language,
+            countryCode = locale.countryCode,
+        )
         return mapStoreHits(hits)
     }
 

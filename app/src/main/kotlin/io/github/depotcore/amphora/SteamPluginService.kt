@@ -138,8 +138,22 @@ class SteamPluginService : GameSourcePluginService() {
             requireApprovedHost(callerUid)
             val clean = query.trim()
             if (clean.isEmpty()) return@translateSdkErrors onListGames(callerUid, pageToken, pageSize)
-            val found = catalog.searchGames(clean, localeTag = lastHostLocale)
-            CatalogSlicer.slice(found.map(::toSummary), pageToken, pageSize)
+            val start = pageToken?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val (found, nextStart) = catalog.searchGamesPage(
+                query = clean,
+                localeTag = lastHostLocale,
+                start = start,
+                pageSize = pageSize,
+            )
+            val summaries = found.map(::toSummary)
+            val sliced = CatalogSlicer.slice(summaries, pageToken = null, pageSize = summaries.size.coerceAtLeast(1))
+            val fitCount = sliced.games.size
+            sliced.nextPageToken = when {
+                fitCount < summaries.size -> (start + fitCount).toString()
+                nextStart != null -> nextStart.toString()
+                else -> null
+            }
+            sliced
         }
 
     override fun onListFeedGames(callerUid: Int, feedId: String, pageToken: String?, pageSize: Int): CatalogPage =

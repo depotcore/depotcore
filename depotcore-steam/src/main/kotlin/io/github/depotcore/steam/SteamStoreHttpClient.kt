@@ -1,6 +1,9 @@
 package io.github.depotcore.steam
 
+import io.github.depotcore.core.SteamStoreSearch
 import io.github.depotcore.core.StoreItemHit
+import io.github.depotcore.core.StoreSearchLocale
+import io.github.depotcore.core.StoreSearchPage
 import org.json.JSONObject
 import java.io.IOException
 import java.io.OutputStream
@@ -18,9 +21,52 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class SteamStoreHttpClient(private val storeBaseUrl: String = DEFAULT_STORE_BASE_URL) {
     private data class CachedList(val fetchedAtMs: Long, val items: List<StoreItemHit>)
+    private data class CachedSearchPage(val fetchedAtMs: Long, val page: StoreSearchPage)
 
     private val searchCache = ConcurrentHashMap<String, CachedList>()
+    private val searchPageCache = ConcurrentHashMap<String, CachedSearchPage>()
     private val feedCache = ConcurrentHashMap<String, CachedList>()
+
+    /**
+     * Searches the Steam Store with localized `(l, cc)` resolution and true server-side pagination
+     * via `/search/results/?...&category1=998&infinite=1`, falling back to `/api/storesearch/` on
+     * page 0 if the infinite endpoint is unavailable.
+     */
+    fun searchStorePage(
+        query: String,
+        localeTag: String? = null,
+        start: Int = 0,
+        count: Int = SteamStoreSearch.DEFAULT_PAGE_SIZE,
+    ): StoreSearchPage {
+        val clean = query.trim()
+        if (clean.isEmpty()) return StoreSearchPage(emptyList(), totalCount = 0, nextStart = null)
+        val locale = SteamStoreSearch.resolveLocale(clean, localeTag)
+        val safeStart = start.coerceAtLeast(0)
+        val cacheKey = "${clean.lowercase(Locale.ROOT)}|${locale.language}|${locale.countryCode}|$safeStart"
+        val now = System.currentTimeMillis()
+        searchPageCache[cacheKey]?.takeIf { now - it.fetchedAtMs < SEARCH_CACHE_TTL_MS }?.let { return it.page }
+
+        val url = SteamStoreSearch.buildInfiniteSearchUrl(
+            storeBaseUrl = storeBaseUrl,
+            query = clean,
+            start = safeStart,
+            count = count,
+            locale = locale,
+        )
+        val body = httpGetString(url)
+        val parsed = body?.let { SteamStoreSearch.parseInfiniteSearchJson(it, requestedStart = safeStart) }
+        if (parsed != null) {
+            searchPageCache[cacheKey] = CachedSearchPage(now, parsed)
+            return parsed
+        }
+        if (safeStart == 0) {
+            val fallback = searchStore(clean, language = locale.language, countryCode = locale.countryCode)
+            val page = StoreSearchPage(items = fallback, totalCount = fallback.size, nextStart = null)
+            searchPageCache[cacheKey] = CachedSearchPage(now, page)
+            return page
+        }
+        return StoreSearchPage(emptyList(), totalCount = safeStart, nextStart = null)
+    }
 
     fun searchStore(query: String, language: String = "english", countryCode: String = "US"): List<StoreItemHit> {
         val clean = query.trim()
