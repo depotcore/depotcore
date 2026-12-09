@@ -210,6 +210,58 @@ class DepotCoreTest {
         }
     }
 
+    @Test
+    fun downloaderTruncatesStaleLargerPartFilesOnSingleAndMultiChunkPaths() {
+        val gameDir = tmp.newFolder("stale-part-game")
+        val checkpointsDir = tmp.newFolder("stale-part-ckpt")
+        val singlePayload = "small-v2".toByteArray()
+        val multiPayload = ByteArray(2500) { (it * 7 + 1).toByte() }
+        val depot = buildMockDepotPlan(
+            depotId = 2001,
+            appId = 2000,
+            manifestGid = 1L,
+            files = mapOf("single.exe" to singlePayload, "multi.bin" to multiPayload),
+            chunkSize = 1024,
+        )
+        // Pre-seed oversized stale .part files in staging to simulate an aborted earlier update.
+        File(gameDir, ".steam_staging/single.exe.part").apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(4096) { 0x7F })
+        }
+        File(gameDir, ".steam_staging/multi.bin.part").apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(8192) { 0x7E })
+        }
+
+        val source = FakeDepotSource(initial = mapOf((2001 to 1L) to depot))
+        val branch = SteamBranchSpec(
+            name = "public",
+            buildId = "1",
+            isDefault = true,
+            depots = listOf(SteamDepotSpec(2001, 2000, 1L, (singlePayload.size + multiPayload.size).toLong(), 0L)),
+        )
+        val game = mockGame(2000, "Stale Part Game", branch, "single.exe", null)
+        val taskExec = Executors.newCachedThreadPool()
+        val chunkExec = Executors.newFixedThreadPool(2)
+        val downloader = SteamDepotDownloader(
+            taskExecutor = taskExec,
+            chunkExecutor = chunkExec,
+            depotSource = source,
+            checkpointStore = FileChunkCheckpointStore(checkpointsDir),
+            maxConcurrentChunks = 2,
+        )
+        try {
+            val listener = RecordingListener()
+            downloader.start("t-stale", game, branch, LocalDirectoryFileSink(gameDir), listener)
+            listener.awaitResult()
+            assertArrayEquals(singlePayload, File(gameDir, "single.exe").readBytes())
+            assertArrayEquals(multiPayload, File(gameDir, "multi.bin").readBytes())
+        } finally {
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
     // --- Helpers ---
 
     private fun buildVzipFrame(plain: ByteArray): ByteArray {

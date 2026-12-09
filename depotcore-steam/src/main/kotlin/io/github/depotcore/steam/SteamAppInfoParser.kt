@@ -204,7 +204,6 @@ object SteamAppInfoParser {
                 preferredArch = preferredArch,
                 enforceDlcOwnership = enforceDlcOwnership,
                 externalDepotsByApp = externalDepotsByApp,
-                visitedApps = mutableSetOf(appId),
             )
             if (depots.isEmpty()) continue
             val meta = branchMeta[branchName]
@@ -237,7 +236,6 @@ object SteamAppInfoParser {
         preferredArch: String,
         enforceDlcOwnership: Boolean,
         externalDepotsByApp: Map<Int, KeyValue>,
-        visitedApps: MutableSet<Int>,
     ): List<SteamDepotSpec> {
         val depots = ArrayList<SteamDepotSpec>()
         val seenDepotIds = HashSet<Int>()
@@ -277,7 +275,7 @@ object SteamAppInfoParser {
             if (manifestNode === KeyValue.INVALID && branchName != "public") {
                 manifestNode = child["manifests"]["public"]
             }
-            if (manifestNode === KeyValue.INVALID && fromApp > 0 && visitedApps.add(fromApp)) {
+            if (manifestNode === KeyValue.INVALID && fromApp > 0 && fromApp != appId) {
                 val extDepots = externalDepotsByApp[fromApp]
                 if (extDepots != null && extDepots !== KeyValue.INVALID) {
                     val extDepot = extDepots[depotId.toString()]

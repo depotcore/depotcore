@@ -250,6 +250,48 @@ class SteamLayerTest {
     }
 
     @Test
+    fun appInfoParserResolvesMultipleDepotsInheritedFromSameParentApp() {
+        val parentKv = KeyValue.loadFromString(
+            """
+            "appinfo"
+            {
+                "depots"
+                {
+                    "5001" { "manifests" { "public" { "gid" "111" "size" "1000" } } }
+                    "5002" { "manifests" { "public" { "gid" "222" "size" "2000" } } }
+                }
+            }
+            """.trimIndent(),
+        )!!
+        val childKv = KeyValue.loadFromString(
+            """
+            "appinfo"
+            {
+                "common" { "name" "Multi Inherit" "type" "Game" "oslist" "windows" }
+                "depots"
+                {
+                    "5001" { "depotfromapp" "5000" "config" { "oslist" "windows" } }
+                    "5002" { "depotfromapp" "5000" "config" { "oslist" "windows" } }
+                    "branches" { "public" { "buildid" "99" } }
+                }
+            }
+            """.trimIndent(),
+        )!!
+        val parsed = SteamAppInfoParser.parseAppInfo(
+            appId = 6000,
+            changeNumber = 1,
+            root = childKv,
+            ownedAppIds = setOf(6000),
+            ownedDepotIds = emptySet(),
+            externalDepotsByApp = mapOf(5000 to parentKv["depots"]),
+        )!!
+        val pub = parsed.defaultBranch!!
+        assertEquals(setOf(5001, 5002), pub.depots.map { it.depotId }.toSet())
+        assertEquals(3000L, pub.sizeBytes)
+        assertTrue(pub.depots.all { it.sourceAppId == 5000 })
+    }
+
+    @Test
     fun picsCachePersistsAndReloadsVdfAcrossRestarts() {
         val dir = tmp.newFolder("pics-cache")
         val kv = KeyValue.loadFromString(

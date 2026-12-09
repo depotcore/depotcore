@@ -449,6 +449,9 @@ class SteamDepotDownloader(
                 }
                 writeSemaphore.acquire()
                 try {
+                    // Always truncate/create an empty .part first so stale larger .part leftovers
+                    // from an earlier aborted download never leave trailing bytes behind.
+                    retrySink { sink.createEmptyFile(partPath) }
                     retrySink { sink.writeAt(partPath, chunk.offset, decoded) }
                 } finally {
                     writeSemaphore.release()
@@ -476,6 +479,11 @@ class SteamDepotDownloader(
             val partStat = retrySink { sink.stat(partPath) }
             if (partStat == null) {
                 synchronized(completedChunksMap) { doneChunks.clear() }
+            } else if (synchronized(completedChunksMap) { doneChunks.isEmpty() } ||
+                partStat.sizeBytes > filePlan.totalSize
+            ) {
+                synchronized(completedChunksMap) { doneChunks.clear() }
+                retrySink { sink.delete(partPath, recursive = false) }
             }
 
             val remainingChunks = ArrayList<DepotChunkSpec>()
