@@ -6,6 +6,7 @@ import android.os.RemoteException
 import build.amphora.plugin.FileBroker
 import io.github.depotcore.core.DepotFileSink
 import io.github.depotcore.core.DepotFileStat
+import io.github.depotcore.core.DepotReadSession
 import io.github.depotcore.core.DepotWriteSession
 import io.github.depotcore.core.SinkDisconnectedException
 import java.io.IOException
@@ -40,6 +41,34 @@ class AmphoraBrokerSink(private val broker: FileBroker) : DepotFileSink {
 
             override fun close() {
                 ch.close()
+            }
+        }
+    }
+
+    override fun openReadSession(relPath: String): DepotReadSession? = wrapIpc {
+        val pfd = try {
+            broker.open(relPath, ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (_: IllegalStateException) {
+            return@wrapIpc null
+        }
+        val stream = ParcelFileDescriptor.AutoCloseInputStream(pfd)
+        val ch = stream.channel
+        object : DepotReadSession {
+            override fun readAt(offset: Long, length: Int): ByteArray? {
+                if (offset < 0L || length <= 0) return null
+                val out = ByteArray(length)
+                val buf = ByteBuffer.wrap(out)
+                var pos = offset
+                while (buf.hasRemaining()) {
+                    val n = ch.read(buf, pos)
+                    if (n <= 0) return null
+                    pos += n
+                }
+                return out
+            }
+
+            override fun close() {
+                stream.close()
             }
         }
     }

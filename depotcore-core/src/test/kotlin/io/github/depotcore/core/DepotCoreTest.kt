@@ -407,6 +407,137 @@ class DepotCoreTest {
         }
     }
 
+    @Test
+    fun downloaderDeltaUpdateReusesMatchingChunksAndPrunesObsoleteManifestFilesOnly() {
+        val gameDir = tmp.newFolder("delta-game-root")
+        val checkpointsDir = tmp.newFolder("delta-checkpoints")
+        val exeBytes = "MZ\u0000\u0000game-main-exe-v1".repeat(80).toByteArray(Charsets.UTF_8)
+        val chunk0 = ByteArray(1024) { (it and 0xFF).toByte() }
+        val chunk1 = ByteArray(1024) { ((it * 3 + 7) and 0xFF).toByte() }
+        val chunk2V1 = ByteArray(1024) { ((it * 5 + 13) and 0xFF).toByte() }
+        val chunk2V2 = ByteArray(1024) { ((it * 11 + 29) and 0xFF).toByte() }
+        val chunk3 = ByteArray(1024) { ((it * 7 + 19) and 0xFF).toByte() }
+        val pakV1 = chunk0 + chunk1 + chunk2V1 + chunk3
+        val pakV2 = chunk0 + chunk1 + chunk2V2 + chunk3
+        val obsoleteDll = "OLD_PLUGIN_DLL".repeat(20).toByteArray(Charsets.UTF_8)
+        val stableAudio = "UNCHANGED_AUDIO_DEPOT".repeat(40).toByteArray(Charsets.UTF_8)
+
+        val depot1V1 = buildMockDepotPlan(
+            depotId = 2001,
+            appId = 2000,
+            manifestGid = 100L,
+            files = mapOf(
+                "game.exe" to exeBytes,
+                "data/world.pak" to pakV1,
+                "legacy/old.dll" to obsoleteDll,
+            ),
+            chunkSize = 1024,
+        )
+        val depot2Stable = buildMockDepotPlan(
+            depotId = 2002,
+            appId = 2000,
+            manifestGid = 200L,
+            files = mapOf("audio/theme.ogg" to stableAudio),
+            chunkSize = 1024,
+        )
+        val depot1V2 = buildMockDepotPlan(
+            depotId = 2001,
+            appId = 2000,
+            manifestGid = 101L,
+            files = mapOf(
+                "game.exe" to exeBytes,
+                "data/world.pak" to pakV2,
+            ),
+            chunkSize = 1024,
+        )
+        val source = FakeDepotSource(
+            initial = mapOf(
+                (2001 to 100L) to depot1V1,
+                (2002 to 200L) to depot2Stable,
+                (2001 to 101L) to depot1V2,
+            ),
+        )
+        val branchV1 = SteamBranchSpec(
+            name = "public",
+            buildId = "10",
+            isDefault = true,
+            depots = listOf(
+                SteamDepotSpec(2001, 2000, 100L, (exeBytes.size + pakV1.size + obsoleteDll.size).toLong(), 0L),
+                SteamDepotSpec(2002, 2000, 200L, stableAudio.size.toLong(), 0L),
+            ),
+        )
+        val branchV2 = SteamBranchSpec(
+            name = "public",
+            buildId = "11",
+            isDefault = true,
+            depots = listOf(
+                SteamDepotSpec(2001, 2000, 101L, (exeBytes.size + pakV2.size).toLong(), 0L),
+                SteamDepotSpec(2002, 2000, 200L, stableAudio.size.toLong(), 0L),
+            ),
+        )
+        val gameV1 = mockGame(2000, "Delta Game", branchV1, "game.exe", null)
+        val gameV2 = mockGame(2000, "Delta Game", branchV2, "game.exe", null)
+
+        val taskExec = Executors.newCachedThreadPool()
+        val chunkExec = Executors.newFixedThreadPool(4)
+        val downloader = SteamDepotDownloader(
+            taskExecutor = taskExec,
+            chunkExecutor = chunkExec,
+            depotSource = source,
+            checkpointStore = FileChunkCheckpointStore(checkpointsDir),
+            maxConcurrentChunks = 4,
+        )
+        try {
+            val sink = LocalDirectoryFileSink(gameDir)
+            val l1 = RecordingListener()
+            downloader.start("d-1", gameV1, branchV1, sink, l1)
+            val res1 = l1.awaitResult()
+            assertTrue(File(gameDir, "legacy/old.dll").isFile)
+            assertTrue(File(gameDir, "audio/theme.ogg").isFile)
+
+            // Simulate user-created mod/config file inside gameDir: must NEVER be deleted by updates.
+            val userConfig = File(gameDir, "mods/user_settings.ini").apply {
+                parentFile!!.mkdirs()
+                writeText("volume=0.8")
+            }
+
+            val chunksBeforeUpdate = source.downloadedChunks.get()
+            val l2 = RecordingListener()
+            downloader.start(
+                taskId = "d-2",
+                game = gameV2,
+                branch = branchV2,
+                sink = sink,
+                listener = l2,
+                installedToken = branchV1.buildToken,
+                previousFilesByDepot = res1.installedFilesByDepot,
+            )
+            val res2 = l2.awaitResult()
+
+            // Only the 1 modified chunk in data/world.pak should be downloaded from CDN (3 of 4 reused locally!).
+            val deltaChunksDownloaded = source.downloadedChunks.get() - chunksBeforeUpdate
+            assertEquals(1, deltaChunksDownloaded)
+            assertArrayEquals(pakV2, File(gameDir, "data/world.pak").readBytes())
+
+            // Obsolete manifest file & its now-empty parent dir are pruned; stable depot & user mod stay intact.
+            assertFalse("Obsolete file should be removed", File(gameDir, "legacy/old.dll").exists())
+            assertFalse("Now-empty legacy dir should be pruned", File(gameDir, "legacy").exists())
+            assertTrue("Unchanged depot file must survive", File(gameDir, "audio/theme.ogg").isFile)
+            assertTrue("User mod/config must never be pruned", userConfig.isFile)
+            assertEquals(
+                setOf("game.exe", "data/world.pak"),
+                res2.installedFilesByDepot[2001],
+            )
+            assertEquals(
+                setOf("audio/theme.ogg"),
+                res2.installedFilesByDepot[2002],
+            )
+        } finally {
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
     // --- Helpers ---
 
     private fun buildVzipFrame(plain: ByteArray): ByteArray {

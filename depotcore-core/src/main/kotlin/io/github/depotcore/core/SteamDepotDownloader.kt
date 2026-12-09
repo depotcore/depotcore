@@ -72,6 +72,7 @@ class SteamDepotDownloader(
         installedToken: String? = null,
         verify: Boolean = false,
         initialBytesTotal: Long = branch.sizeBytes,
+        previousFilesByDepot: Map<Int, Set<String>> = emptyMap(),
     ): DepotDownloadHandle {
         val job = DownloadJob(
             taskId = taskId,
@@ -82,6 +83,7 @@ class SteamDepotDownloader(
             installedToken = installedToken,
             verify = verify,
             initialBytesTotal = initialBytesTotal,
+            previousFilesByDepot = previousFilesByDepot,
         )
         taskExecutor.execute { job.run() }
         return job
@@ -96,6 +98,7 @@ class SteamDepotDownloader(
         private val installedToken: String?,
         private val verify: Boolean,
         initialBytesTotal: Long,
+        private val previousFilesByDepot: Map<Int, Set<String>>,
     ) : DepotDownloadHandle {
         private val lock = ReentrantLock()
         private val changed = lock.newCondition()
@@ -196,7 +199,12 @@ class SteamDepotDownloader(
                         depots = branch.depots,
                     )
                     if (targets.isNotEmpty()) {
-                        completeSuccessfully(targets, existingFiles.values.sum(), game.ownedDlcIds)
+                        completeSuccessfully(
+                            targets,
+                            existingFiles.values.sum(),
+                            game.ownedDlcIds,
+                            previousFilesByDepot,
+                        )
                         return
                     }
                 }
@@ -352,7 +360,19 @@ class SteamDepotDownloader(
                 runCatching { retrySink { sink.delete(STAGING_ROOT, recursive = true) } }
                 checkpointStore.clearChunkState(taskId)
 
-                val (allFilesMap, allDirsSet) = if (plans.size < branch.depots.size) {
+                val nextFilesByDepot = buildNextFilesByDepot(
+                    branch = branch,
+                    processedPlans = plans,
+                    mergedFiles = regularFiles,
+                    previousFilesByDepot = previousFilesByDepot,
+                )
+                if (previousFilesByDepot.isNotEmpty()) {
+                    pruneObsoleteManifestFiles(previousFilesByDepot, nextFilesByDepot)
+                }
+
+                val (allFilesMap, allDirsSet) = if (plans.size < branch.depots.size ||
+                    previousFilesByDepot.isNotEmpty()
+                ) {
                     retrySink { sink.listTree(EXCLUDE_PREFIXES) }
                 } else {
                     materializedFiles to materializedDirs
@@ -375,7 +395,7 @@ class SteamDepotDownloader(
 
                 val finalSize = allFilesMap.values.sum().coerceAtLeast(bytesTotal)
                 val installedDlcIds = game.ownedDlcIds.filterTo(LinkedHashSet()) { it !in skippedDlcIds }
-                completeSuccessfully(targets, finalSize, installedDlcIds)
+                completeSuccessfully(targets, finalSize, installedDlcIds, nextFilesByDepot)
             } catch (_: CancellationException) {
                 finishCancelled()
             } catch (_: SecurityException) {
@@ -508,7 +528,7 @@ class SteamDepotDownloader(
                 val unsavedChunks = AtomicInteger(0)
                 val lastSaveMs = AtomicLong(System.currentTimeMillis())
 
-                fun markChunkComplete(chunk: DepotChunkSpec) {
+                fun markChunkComplete(chunk: DepotChunkSpec, downloaded: Boolean) {
                     val cidHex = SteamChunkCodec.hex(chunk.chunkIdSha1)
                     synchronized(completedChunksMap) {
                         doneChunks += cidHex
@@ -522,17 +542,33 @@ class SteamDepotDownloader(
                     }
                     val chunkBytes = chunk.uncompressedLength.toLong()
                     bytesDoneCounter.addAndGet(chunkBytes)
-                    downloadedBytesCounter.addAndGet(chunkBytes)
+                    if (downloaded) downloadedBytesCounter.addAndGet(chunkBytes)
                     emitProgress(force = false)
                 }
 
                 val writeSession = retrySink { sink.openWriteSession(partPath) }
+                val existingSize = if (existingStat != null && !existingStat.isDir) existingStat.sizeBytes else 0L
+                val readSession = if (existingSize > 0L) {
+                    runCatching { retrySink { sink.openReadSession(filePlan.relPath) } }.getOrNull()
+                } else {
+                    null
+                }
                 try {
+                    fun materializeChunk(chunk: DepotChunkSpec) {
+                        val reused = readSession != null &&
+                            tryReuseExistingChunk(readSession, existingSize, writeSession, chunk)
+                        if (reused) {
+                            markChunkComplete(chunk, downloaded = false)
+                        } else {
+                            downloadAndWriteChunk(plan, writeSession, chunk)
+                            markChunkComplete(chunk, downloaded = true)
+                        }
+                    }
+
                     if (remainingChunks.size <= 1 || maxConcurrentChunks <= 1) {
                         for (chunk in remainingChunks) {
                             checkpoint()
-                            downloadAndWriteChunk(plan, writeSession, chunk)
-                            markChunkComplete(chunk)
+                            materializeChunk(chunk)
                         }
                     } else {
                         val inFlight = ArrayDeque<Future<Unit>>()
@@ -547,8 +583,7 @@ class SteamDepotDownloader(
                                 inFlight.addLast(
                                     chunkExecutor.submit<Unit> {
                                         checkpoint()
-                                        downloadAndWriteChunk(plan, writeSession, chunk)
-                                        markChunkComplete(chunk)
+                                        materializeChunk(chunk)
                                     },
                                 )
                             }
@@ -562,6 +597,7 @@ class SteamDepotDownloader(
                         }
                     }
                 } finally {
+                    runCatching { readSession?.close() }
                     runCatching { writeSession.close() }
                     if (unsavedChunks.get() > 0) {
                         synchronized(completedChunksMap) {
@@ -609,6 +645,87 @@ class SteamDepotDownloader(
                 verifyQueue.addLast(verifyExecutor.submit<Unit> { finalizeMultiChunkFile() })
             } else {
                 finalizeMultiChunkFile()
+            }
+        }
+
+        private fun tryReuseExistingChunk(
+            readSession: DepotReadSession,
+            existingSize: Long,
+            writeSession: DepotWriteSession,
+            chunk: DepotChunkSpec,
+        ): Boolean {
+            if (chunk.uncompressedLength <= 0 || chunk.offset < 0L) return false
+            if (chunk.offset + chunk.uncompressedLength > existingSize) return false
+            val candidate = runCatching { readSession.readAt(chunk.offset, chunk.uncompressedLength) }.getOrNull()
+                ?: return false
+            if (SteamChunkCodec.adler32(candidate) != chunk.checksumAdler32) return false
+            if (!SteamChunkCodec.sha1(candidate).contentEquals(chunk.chunkIdSha1)) return false
+            writeSemaphore.acquire()
+            try {
+                writeSession.writeAt(chunk.offset, candidate)
+            } finally {
+                writeSemaphore.release()
+            }
+            return true
+        }
+
+        private fun buildNextFilesByDepot(
+            branch: SteamBranchSpec,
+            processedPlans: List<DepotDownloadPlan>,
+            mergedFiles: List<Pair<DepotDownloadPlan, DepotFilePlan>>,
+            previousFilesByDepot: Map<Int, Set<String>>,
+        ): Map<Int, Set<String>> {
+            val processedIds = processedPlans.mapTo(HashSet()) { it.depotId }
+            val byDepot = LinkedHashMap<Int, LinkedHashSet<String>>()
+            for ((plan, filePlan) in mergedFiles) {
+                byDepot.getOrPut(plan.depotId) { LinkedHashSet() }.add(filePlan.relPath)
+            }
+            for (depot in branch.depots) {
+                if (depot.depotId !in processedIds) {
+                    val carried = previousFilesByDepot[depot.depotId]
+                    if (!carried.isNullOrEmpty()) {
+                        byDepot.getOrPut(depot.depotId) { LinkedHashSet() }.addAll(carried)
+                    }
+                }
+            }
+            return byDepot
+        }
+
+        private fun pruneObsoleteManifestFiles(
+            previousFilesByDepot: Map<Int, Set<String>>,
+            nextFilesByDepot: Map<Int, Set<String>>,
+        ) {
+            val activeLower = HashSet<String>()
+            for (files in nextFilesByDepot.values) {
+                for (path in files) activeLower += path.lowercase(Locale.ROOT)
+            }
+            val prunedDirs = LinkedHashSet<String>()
+            var deletedCount = 0
+            for (files in previousFilesByDepot.values) {
+                for (oldRel in files) {
+                    if (EXCLUDE_PREFIXES.any { oldRel == it || oldRel.startsWith("$it/") || oldRel.startsWith(it) }) {
+                        continue
+                    }
+                    if (oldRel.lowercase(Locale.ROOT) in activeLower) continue
+                    val deleted = runCatching {
+                        retrySink { sink.delete(oldRel, recursive = false) }
+                    }.getOrDefault(false)
+                    if (deleted) {
+                        deletedCount++
+                        var dir = oldRel.substringBeforeLast('/', missingDelimiterValue = "")
+                        while (dir.isNotEmpty()) {
+                            prunedDirs += dir
+                            dir = dir.substringBeforeLast('/', missingDelimiterValue = "")
+                        }
+                    }
+                }
+            }
+            // Remove now-empty directories deepest-first (non-recursive delete fails safely if non-empty).
+            for (dir in prunedDirs.sortedByDescending { it.count { c -> c == '/' } }) {
+                runCatching { retrySink { sink.delete(dir, recursive = false) } }
+            }
+            if (deletedCount > 0) {
+                Log.i(TAG, "Pruned $deletedCount obsolete manifest file(s) during update of app ${game.appId}")
             }
         }
 
@@ -756,6 +873,7 @@ class SteamDepotDownloader(
             targets: List<SteamLaunchTarget>,
             sizeBytes: Long,
             installedDlcIds: Set<Int>,
+            installedFilesByDepot: Map<Int, Set<String>>,
         ) {
             bytesDoneCounter.set(bytesTotal)
             filesDoneCounter.set(filesTotal)
@@ -774,6 +892,7 @@ class SteamDepotDownloader(
                     sizeBytes = sizeBytes,
                     launchTargets = targets,
                     installedDlcIds = installedDlcIds,
+                    installedFilesByDepot = installedFilesByDepot,
                 ),
             )
         }

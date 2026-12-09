@@ -100,8 +100,11 @@ data class StoredLaunchTarget(
  * Atomic on-disk store for install records (`installs.json`) and per-task chunk resume checkpoints
  * (`chunks/<installId>.json`). Isolated by `(callerUid, installId)`.
  */
-class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.parentFile ?: File("."), "chunks")) :
-    ChunkCheckpointStore by FileChunkCheckpointStore(chunkStateDir) {
+class SteamInstallStore(
+    private val file: File,
+    chunkStateDir: File = File(file.parentFile ?: File("."), "chunks"),
+    private val manifestFilesDir: File = File(file.parentFile ?: File("."), "manifest_files"),
+) : ChunkCheckpointStore by FileChunkCheckpointStore(chunkStateDir) {
     private val lock = Any()
     private val records = LinkedHashMap<Pair<Int, String>, StoredSteamInstall>()
 
@@ -119,11 +122,57 @@ class SteamInstallStore(private val file: File, chunkStateDir: File = File(file.
     }
 
     fun remove(callerUid: Int, installId: String): Boolean = synchronized(lock) {
-        val removed = records.remove(callerUid to installId) != null
-        if (removed) saveToDiskLocked()
+        val removedRec = records.remove(callerUid to installId)
+        val removed = removedRec != null
+        if (removed) {
+            saveToDiskLocked()
+            val appId = removedRec!!.appId
+            if (records.values.none {
+                    it.callerUid == callerUid && it.appId == appId &&
+                        it.status == InstallState.STATUS_DONE
+                }
+            ) {
+                manifestFileFor(callerUid, appId).delete()
+            }
+        }
         clearChunkState(installId)
         removed
     }
+
+    /** Loads previously installed Steam manifest files grouped by `depotId` for obsolete-file cleanup. */
+    fun loadInstalledFilesByDepot(callerUid: Int, appId: Int): Map<Int, Set<String>> = synchronized(lock) {
+        val target = manifestFileFor(callerUid, appId)
+        if (!target.isFile) return@synchronized emptyMap()
+        val out = LinkedHashMap<Int, LinkedHashSet<String>>()
+        runCatching {
+            target.forEachLine(Charsets.UTF_8) { line ->
+                val tab = line.indexOf('\t')
+                if (tab <= 0 || tab + 1 >= line.length) return@forEachLine
+                val depotId = line.substring(0, tab).toIntOrNull() ?: return@forEachLine
+                val relPath = line.substring(tab + 1)
+                if (relPath.isNotEmpty()) {
+                    out.getOrPut(depotId) { LinkedHashSet() }.add(relPath)
+                }
+            }
+        }
+        out
+    }
+
+    /** Persists the current Steam manifest file set per `depotId` atomically outside `installs.json`. */
+    fun saveInstalledFilesByDepot(callerUid: Int, appId: Int, filesByDepot: Map<Int, Set<String>>) =
+        synchronized(lock) {
+            if (filesByDepot.isEmpty()) return@synchronized
+            val content = buildString {
+                for ((depotId, files) in filesByDepot.entries.sortedBy { it.key }) {
+                    for (path in files) {
+                        append(depotId).append('\t').append(path).append('\n')
+                    }
+                }
+            }
+            writeAtomically(manifestFileFor(callerUid, appId), content)
+        }
+
+    private fun manifestFileFor(callerUid: Int, appId: Int): File = File(manifestFilesDir, "${callerUid}_$appId.tsv")
 
     /**
      * Looks up the persisted [SteamBinaryArch] for the most recent completed install of

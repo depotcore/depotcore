@@ -192,6 +192,11 @@ class AmphoraInstallCoordinator(
     ) {
         val bridge = CallbackBridge(initial, cb)
         anchor.start(initial.installId, game.title, branch.sizeBytes, initial.allowMetered)
+        val previousFilesByDepot = if (initial.installedToken != null || initial.verify) {
+            store.loadInstalledFilesByDepot(initial.callerUid, initial.appId)
+        } else {
+            emptyMap()
+        }
         val handle = downloader.start(
             taskId = initial.installId,
             game = game,
@@ -201,6 +206,7 @@ class AmphoraInstallCoordinator(
             installedToken = initial.installedToken,
             verify = initial.verify,
             initialBytesTotal = branch.sizeBytes,
+            previousFilesByDepot = previousFilesByDepot,
         )
         tasks[key] = LiveTask(handle, bridge)
     }
@@ -285,6 +291,9 @@ class AmphoraInstallCoordinator(
                     errorDebugMessage = null,
                 )
                 store.put(record)
+                if (result.installedFilesByDepot.isNotEmpty()) {
+                    store.saveInstalledFilesByDepot(record.callerUid, record.appId, result.installedFilesByDepot)
+                }
                 snap = record
                 cb = callback
             }

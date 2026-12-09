@@ -52,6 +52,7 @@ class SteamCatalogRepository(
     private val cachedLibrary = ArrayList<SteamGameRecord>()
     private val knownGames = LinkedHashMap<Int, SteamGameRecord>()
     private val parsedLanguageByApp = HashMap<Int, String>()
+    private val gameFetchedAtMs = HashMap<Int, Long>()
 
     fun invalidate(clearDiskPicsCache: Boolean = false) = synchronized(lock) {
         lastSyncAccount = null
@@ -65,6 +66,7 @@ class SteamCatalogRepository(
         cachedLibrary.clear()
         knownGames.clear()
         parsedLanguageByApp.clear()
+        gameFetchedAtMs.clear()
         if (clearDiskPicsCache) picsCache?.clear()
     }
 
@@ -202,11 +204,18 @@ class SteamCatalogRepository(
         merged
     }
 
-    fun getGame(appId: Int, localeTag: String): SteamGameRecord? {
+    fun getGame(appId: Int, localeTag: String, forceRefresh: Boolean = false): SteamGameRecord? {
         val preferredLang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
+        val now = System.currentTimeMillis()
+        val hasDownloads = sessionManager.hasActiveDownloads()
+        val isFresh = synchronized(lock) {
+            val fetchedAt = gameFetchedAtMs[appId] ?: 0L
+            !forceRefresh && (now - fetchedAt < GAME_DETAIL_TTL_MS || hasDownloads)
+        }
         synchronized(lock) {
             knownGames[appId]?.takeIf { it.branches.isNotEmpty() || !it.owned }?.let { cached ->
-                if (rawAppInfo.containsKey(appId) &&
+                if (isFresh &&
+                    rawAppInfo.containsKey(appId) &&
                     entitlementsHydratedForAccount != null &&
                     parsedLanguageByApp[appId] == preferredLang
                 ) {
@@ -216,21 +225,33 @@ class SteamCatalogRepository(
         }
         val session = sessionManager.ensureLoggedIn()
         // Ensure ownedAppIds / ownedDepotIds are hydrated even if getGame is called before getLibrary.
-        hydrateEntitlements(session, force = false)
+        hydrateEntitlements(session, force = forceRefresh)
 
-        hydrateFromDiskCache(listOf(appId))
-        if (synchronized(lock) { !rawAppInfo.containsKey(appId) }) {
+        if (isFresh) {
+            hydrateFromDiskCache(listOf(appId))
+        }
+        if (!isFresh && !hasDownloads) {
             fetchAndCacheAppInfo(session, listOf(appId))
+        }
+        if (synchronized(lock) { !rawAppInfo.containsKey(appId) }) {
+            hydrateFromDiskCache(listOf(appId))
+            if (synchronized(lock) { !rawAppInfo.containsKey(appId) }) {
+                fetchAndCacheAppInfo(session, listOf(appId))
+            }
         }
         val extraRefs = synchronized(lock) {
             val kv = rawAppInfo[appId]?.second ?: return null
             SteamAppInfoParser.collectDepotFromApps(kv["depots"])
         }
         if (extraRefs.isNotEmpty()) {
-            hydrateFromDiskCache(extraRefs)
-            val missingExtra = synchronized(lock) { extraRefs.filter { !rawAppInfo.containsKey(it) } }
-            if (missingExtra.isNotEmpty()) {
-                fetchAndCacheAppInfo(session, missingExtra)
+            if (!isFresh && !hasDownloads) {
+                fetchAndCacheAppInfo(session, extraRefs.toList())
+            } else {
+                hydrateFromDiskCache(extraRefs)
+                val missingExtra = synchronized(lock) { extraRefs.filter { !rawAppInfo.containsKey(it) } }
+                if (missingExtra.isNotEmpty()) {
+                    fetchAndCacheAppInfo(session, missingExtra)
+                }
             }
         }
 
@@ -491,11 +512,13 @@ class SteamCatalogRepository(
                 infoJob.timeout = PICS_TIMEOUT_MS
                 val resultSet = infoJob.toFuture().get(PICS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 synchronized(lock) {
+                    val fetchedNow = System.currentTimeMillis()
                     for (cb in resultSet.results) {
                         for ((id, info) in cb.apps) {
                             val pair = info.changeNumber to info.keyValues
                             rawAppInfo[id] = pair
                             newlyFetched[id] = pair
+                            gameFetchedAtMs[id] = fetchedNow
                         }
                     }
                 }
@@ -518,5 +541,6 @@ class SteamCatalogRepository(
         private const val PICS_BATCH_SIZE = 25
         private const val PICS_TIMEOUT_MS = 45_000L
         private const val LIBRARY_TTL_MS = 120_000L
+        private const val GAME_DETAIL_TTL_MS = 120_000L
     }
 }

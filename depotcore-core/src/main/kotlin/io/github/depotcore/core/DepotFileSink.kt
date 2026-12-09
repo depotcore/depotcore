@@ -17,6 +17,12 @@ interface DepotWriteSession : Closeable {
     fun writeAt(offset: Long, data: ByteArray)
 }
 
+/** Reusable positional read handle for chunk-level delta reuse during updates. */
+interface DepotReadSession : Closeable {
+    /** Reads exactly [length] bytes at [offset], or returns `null` if unavailable/truncated. */
+    fun readAt(offset: Long, length: Int): ByteArray?
+}
+
 /**
  * Thrown by a [DepotFileSink] implementation when an out-of-process storage broker temporarily
  * disconnects (e.g. Android Binder `DeadObjectException`) and can be reattached later.
@@ -33,6 +39,7 @@ class SinkDisconnectedException(cause: Throwable? = null) : IOException("Storage
 interface DepotFileSink {
     fun stat(relPath: String): DepotFileStat?
     fun openWriteSession(relPath: String): DepotWriteSession
+    fun openReadSession(relPath: String): DepotReadSession? = null
     fun createEmptyFile(relPath: String)
     fun mkdirs(relPath: String)
     fun rename(fromRel: String, toRel: String): Boolean
@@ -79,6 +86,31 @@ class LocalDirectoryFileSink(private val rootDir: File, private val allocatableO
                     if (n <= 0) throw IOException("Short positional write to $relPath at $offset")
                     pos += n
                 }
+            }
+
+            override fun close() {
+                raf.close()
+            }
+        }
+    }
+
+    override fun openReadSession(relPath: String): DepotReadSession? {
+        val f = resolveExistingOrTarget(relPath)
+        if (!f.isFile) return null
+        val raf = RandomAccessFile(f, "r")
+        val ch = raf.channel
+        return object : DepotReadSession {
+            override fun readAt(offset: Long, length: Int): ByteArray? {
+                if (offset < 0L || length <= 0) return null
+                val out = ByteArray(length)
+                val buf = ByteBuffer.wrap(out)
+                var pos = offset
+                while (buf.hasRemaining()) {
+                    val n = ch.read(buf, pos)
+                    if (n <= 0) return null
+                    pos += n
+                }
+                return out
             }
 
             override fun close() {

@@ -526,6 +526,7 @@ class SteamPluginTest {
 
             override fun stat(relPath: String) = guarded { delegate.stat(relPath) }
             override fun openWriteSession(relPath: String) = guarded { delegate.openWriteSession(relPath) }
+            override fun openReadSession(relPath: String) = guarded { delegate.openReadSession(relPath) }
             override fun createEmptyFile(relPath: String) = guarded { delegate.createEmptyFile(relPath) }
             override fun mkdirs(relPath: String) = guarded { delegate.mkdirs(relPath) }
             override fun rename(fromRel: String, toRel: String) = guarded { delegate.rename(fromRel, toRel) }

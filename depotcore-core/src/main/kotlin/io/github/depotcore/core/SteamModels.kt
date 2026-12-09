@@ -148,4 +148,5 @@ data class DepotDownloadResult(
     val binaryArch: SteamBinaryArch? = launchTargets.firstOrNull { it.primary }?.binaryArch
         ?: launchTargets.firstNotNullOfOrNull { it.binaryArch },
     val installedDlcIds: Set<Int> = emptySet(),
+    val installedFilesByDepot: Map<Int, Set<String>> = emptyMap(),
 )
