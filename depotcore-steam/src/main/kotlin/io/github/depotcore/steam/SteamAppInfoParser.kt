@@ -1,6 +1,7 @@
 package io.github.depotcore.steam
 
 import `in`.dragonbra.javasteam.types.KeyValue
+import io.github.depotcore.core.DepotSelector
 import io.github.depotcore.core.SteamArtworkUrls
 import io.github.depotcore.core.SteamBranchSpec
 import io.github.depotcore.core.SteamDepotSpec
@@ -270,7 +271,6 @@ object SteamAppInfoParser {
             if (osList.isNotEmpty() && !osList.contains("windows")) continue
 
             val lang = config["language"].asString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            if (lang.isNotEmpty() && lang != preferredLanguage && lang != "english") continue
 
             // Strictly enforce DLC entitlement via both explicit dlcappid and extended.listofdlc.
             val explicitDlc = child["dlcappid"].asInteger(0).takeIf { it > 0 }
@@ -320,20 +320,11 @@ object SteamAppInfoParser {
             )
         }
 
-        // 1. Filter mutually exclusive osarch depots: prefer 64-bit when present, fall back to 32-bit
-        //    if the title only ships 32-bit depots (prevents 32-bit & 64-bit binaries overwriting each other).
-        val archFiltered = if (preferredArch.isNotEmpty() && depots.any { it.osArch == preferredArch }) {
-            depots.filter { it.osArch == null || it.osArch == preferredArch }
-        } else {
-            depots
-        }
-
-        // 2. If the app has a depot specifically for preferredLanguage and also an "english" language depot,
-        //    avoid downloading duplicate language packs when preferredLanguage != "english".
-        if (preferredLanguage != "english" && archFiltered.any { it.language == preferredLanguage }) {
-            return archFiltered.filter { it.language == null || it.language == preferredLanguage }
-        }
-        return archFiltered
+        return DepotSelector.filter(
+            depots = depots,
+            preferredLanguage = preferredLanguage,
+            preferredArch = preferredArch,
+        )
     }
 
     private fun extractManifestGid(manifestNode: KeyValue): Long? {

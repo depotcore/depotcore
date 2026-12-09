@@ -144,6 +144,12 @@ class DepotCoreTest {
         )
         assertEquals("schinese", SteamLaunchResolver.steamLanguageForLocale("zh-CN"))
         assertEquals("tchinese", SteamLaunchResolver.steamLanguageForLocale("zh-TW"))
+        assertEquals("tchinese", SteamLaunchResolver.steamLanguageForLocale("zh_HK"))
+        assertEquals("latam", SteamLaunchResolver.steamLanguageForLocale("es-MX"))
+        assertEquals("brazilian", SteamLaunchResolver.steamLanguageForLocale("pt_BR"))
+        assertEquals("ukrainian", SteamLaunchResolver.steamLanguageForLocale("uk-UA"))
+        assertEquals("norwegian", SteamLaunchResolver.steamLanguageForLocale("nb-NO"))
+        assertEquals("indonesian", SteamLaunchResolver.steamLanguageForLocale("in-ID"))
         assertEquals(listOf("-windowed", "--lang=zh"), SteamLaunchResolver.splitArgs("\"-windowed\" '--lang=zh'"))
 
         val targets = SteamLaunchResolver.resolveLaunchTargets(
@@ -155,6 +161,34 @@ class DepotCoreTest {
         assertEquals(1, targets.size)
         assertEquals("hollow_knight.exe", targets.first().exeRelPath)
         assertTrue(targets.first().primary)
+    }
+
+    @Test
+    fun depotSelectorFiltersLanguageAndArchPerDlcGroupWithoutDroppingSingleLanguagePacks() {
+        val depots = listOf(
+            // Base game: neutral + 64-bit + 32-bit + english + schinese
+            SteamDepotSpec(100, 1, 1L, 100L, 50L),
+            SteamDepotSpec(101, 1, 2L, 100L, 50L, osArch = "64"),
+            SteamDepotSpec(102, 1, 3L, 100L, 50L, osArch = "32"),
+            SteamDepotSpec(103, 1, 4L, 100L, 50L, language = "english"),
+            SteamDepotSpec(104, 1, 5L, 100L, 50L, language = "schinese"),
+            // DLC 500: only has english + french (no schinese) -> schinese user must still keep english
+            SteamDepotSpec(201, 1, 6L, 100L, 50L, language = "english", dlcAppId = 500),
+            SteamDepotSpec(202, 1, 7L, 100L, 50L, language = "french", dlcAppId = 500),
+            // DLC 600: only ships polish (no preferred or english) -> must NOT drop the sole pack
+            SteamDepotSpec(301, 1, 8L, 100L, 50L, language = "polish", dlcAppId = 600),
+        )
+
+        val zhCn = DepotSelector.filter(depots, preferredLanguage = "schinese", preferredArch = "64")
+        assertEquals(setOf(100, 101, 104, 201, 301), zhCn.map { it.depotId }.toSet())
+
+        // tchinese falls back to schinese for base game before english.
+        val zhTw = DepotSelector.filter(depots, preferredLanguage = "tchinese", preferredArch = "64")
+        assertEquals(setOf(100, 101, 104, 201, 301), zhTw.map { it.depotId }.toSet())
+
+        // french user gets base english (fallback) + DLC 500 french + DLC 600 polish.
+        val fr = DepotSelector.filter(depots, preferredLanguage = "french", preferredArch = "64")
+        assertEquals(setOf(100, 101, 103, 202, 301), fr.map { it.depotId }.toSet())
     }
 
     @Test

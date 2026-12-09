@@ -25,22 +25,41 @@ object SteamLaunchResolver {
         return result
     }
 
-    /** Maps a BCP-47 locale (e.g. `"zh-CN"`, `"en-US"`) to Steam's depot language key. */
+    /** Maps a BCP-47 locale (e.g. `"zh-CN"`, `"zh_TW"`, `"es-419"`, `"en-US"`) to Steam's depot language key. */
     fun steamLanguageForLocale(localeTag: String?): String {
-        val lower = localeTag?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val lower = localeTag?.trim()?.replace('_', '-')?.lowercase(Locale.ROOT).orEmpty()
         return when {
-            lower.startsWith("zh-tw") || lower.startsWith("zh-hk") || lower.startsWith("zh-hant") -> "tchinese"
+            lower.startsWith("zh-tw") || lower.startsWith("zh-hk") ||
+                lower.startsWith("zh-mo") || lower.startsWith("zh-hant") -> "tchinese"
             lower.startsWith("zh") -> "schinese"
             lower.startsWith("ja") -> "japanese"
             lower.startsWith("ko") -> "koreana"
             lower.startsWith("fr") -> "french"
             lower.startsWith("de") -> "german"
+            lower.startsWith("es-419") || lower.startsWith("es-mx") ||
+                lower.startsWith("es-ar") || lower.startsWith("es-co") ||
+                lower.startsWith("es-cl") || lower.startsWith("es-pe") -> "latam"
             lower.startsWith("es") -> "spanish"
             lower.startsWith("ru") -> "russian"
             lower.startsWith("pt-br") -> "brazilian"
             lower.startsWith("pt") -> "portuguese"
             lower.startsWith("it") -> "italian"
             lower.startsWith("pl") -> "polish"
+            lower.startsWith("uk") -> "ukrainian"
+            lower.startsWith("tr") -> "turkish"
+            lower.startsWith("th") -> "thai"
+            lower.startsWith("vi") -> "vietnamese"
+            lower.startsWith("nl") -> "dutch"
+            lower.startsWith("sv") -> "swedish"
+            lower.startsWith("cs") -> "czech"
+            lower.startsWith("hu") -> "hungarian"
+            lower.startsWith("da") -> "danish"
+            lower.startsWith("fi") -> "finnish"
+            lower.startsWith("no") || lower.startsWith("nb") || lower.startsWith("nn") -> "norwegian"
+            lower.startsWith("ro") -> "romanian"
+            lower.startsWith("el") -> "greek"
+            lower.startsWith("bg") -> "bulgarian"
+            lower.startsWith("id") || lower.startsWith("in") -> "indonesian"
             else -> "english"
         }
     }

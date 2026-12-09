@@ -253,6 +253,36 @@ class SteamLayerTest {
     }
 
     @Test
+    fun appInfoParserSelectsLanguagesIndependentlyForBaseAndDlcDepots() {
+        val vdf = """
+            "appinfo"
+            {
+                "common" { "name" "MultiLang RPG" "type" "Game" "oslist" "windows" }
+                "extended" { "listofdlc" "901,902" }
+                "depots"
+                {
+                    "100" { "config" { "oslist" "windows" } "manifests" { "public" { "gid" "1" "size" "1000" } } }
+                    "101" { "config" { "oslist" "windows" "language" "english" } "manifests" { "public" { "gid" "2" "size" "500" } } }
+                    "102" { "config" { "oslist" "windows" "language" "schinese" } "manifests" { "public" { "gid" "3" "size" "500" } } }
+                    "201" { "dlcappid" "901" "config" { "oslist" "windows" "language" "english" } "manifests" { "public" { "gid" "4" "size" "300" } } }
+                    "202" { "dlcappid" "902" "config" { "oslist" "windows" "language" "polish" } "manifests" { "public" { "gid" "5" "size" "300" } } }
+                    "branches" { "public" { "buildid" "1" } }
+                }
+            }
+        """.trimIndent()
+        val parsed = SteamAppInfoParser.parseAppInfo(
+            appId = 777,
+            changeNumber = 1,
+            root = KeyValue.loadFromString(vdf)!!,
+            ownedAppIds = setOf(777, 901, 902),
+            ownedDepotIds = emptySet(),
+            preferredLanguage = "tchinese",
+        )!!
+        assertEquals(setOf(100, 102, 201, 202), parsed.defaultBranch!!.depots.map { it.depotId }.toSet())
+        assertEquals(setOf(901, 902), parsed.ownedDlcIds)
+    }
+
+    @Test
     fun appInfoParserResolvesMultipleDepotsInheritedFromSameParentApp() {
         val parentKv = KeyValue.loadFromString(
             """

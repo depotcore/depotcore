@@ -50,6 +50,7 @@ class SteamCatalogRepository(
     private val rawAppInfo = LinkedHashMap<Int, Pair<Int, KeyValue>>()
     private val cachedLibrary = ArrayList<SteamGameRecord>()
     private val knownGames = LinkedHashMap<Int, SteamGameRecord>()
+    private val parsedLanguageByApp = HashMap<Int, String>()
 
     fun invalidate(clearDiskPicsCache: Boolean = false) = synchronized(lock) {
         lastSyncAccount = null
@@ -61,6 +62,7 @@ class SteamCatalogRepository(
         rawAppInfo.clear()
         cachedLibrary.clear()
         knownGames.clear()
+        parsedLanguageByApp.clear()
         if (clearDiskPicsCache) picsCache?.clear()
     }
 
@@ -136,27 +138,71 @@ class SteamCatalogRepository(
             )
             cachedLibrary.clear()
             cachedLibrary.addAll(built)
-            for (g in built) knownGames[g.appId] = g
+            for (g in built) {
+                knownGames[g.appId] = g
+                parsedLanguageByApp[g.appId] = preferredLang
+            }
             lastSyncAccount = session.credentials.accountName
             lastSyncAtMs = System.currentTimeMillis()
         }
         return built
     }
 
-    /** Returns the last parsed record without any CM/network work; null when not hydrated yet. */
-    fun getCachedGame(appId: Int): SteamGameRecord? = synchronized(lock) { knownGames[appId] }
+    /**
+     * Returns the last parsed record without any CM/network work; null when not hydrated yet.
+     * When [localeTag] resolves to a different Steam language than the cached parse and raw
+     * AppInfo is already in memory, re-parses locally with zero network I/O.
+     */
+    fun getCachedGame(appId: Int, localeTag: String? = null): SteamGameRecord? = synchronized(lock) {
+        val existing = knownGames[appId] ?: return null
+        if (localeTag.isNullOrBlank()) return existing
+        val preferredLang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
+        if (parsedLanguageByApp[appId] == preferredLang) return existing
+        val pair = rawAppInfo[appId] ?: return existing
+        val hint = ownedHintsByApp[appId]
+        val externalDepots = rawAppInfo.mapValues { it.value.second["depots"] }
+        val reparsed = SteamAppInfoParser.parseAppInfo(
+            appId = appId,
+            changeNumber = pair.first,
+            root = pair.second,
+            ownedAppIds = ownedAppIds,
+            ownedDepotIds = ownedDepotIds,
+            preferredLanguage = preferredLang,
+            externalDepotsByApp = externalDepots,
+            fallbackTitle = hint?.name ?: existing.title,
+            fallbackIconHash = hint?.iconHash,
+            lastPlayedEpochSec = hint?.lastPlayedEpochSec ?: existing.lastPlayedEpochSec,
+            playtimeMinutes = hint?.playtimeMinutes ?: existing.playtimeMinutes,
+        ) ?: return existing
+        val merged = reparsed.copy(
+            priceDisplay = if (!reparsed.owned && existing.priceDisplay != null) {
+                existing.priceDisplay
+            } else {
+                reparsed.priceDisplay
+            },
+            isFreeToPlay = reparsed.isFreeToPlay || existing.isFreeToPlay,
+        )
+        knownGames[appId] = merged
+        parsedLanguageByApp[appId] = preferredLang
+        merged
+    }
 
     fun getGame(appId: Int, localeTag: String): SteamGameRecord? {
+        val preferredLang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
         synchronized(lock) {
             knownGames[appId]?.takeIf { it.branches.isNotEmpty() || !it.owned }?.let { cached ->
-                if (rawAppInfo.containsKey(appId) && entitlementsHydratedForAccount != null) return cached
+                if (rawAppInfo.containsKey(appId) &&
+                    entitlementsHydratedForAccount != null &&
+                    parsedLanguageByApp[appId] == preferredLang
+                ) {
+                    return cached
+                }
             }
         }
         val session = sessionManager.ensureLoggedIn()
         // Ensure ownedAppIds / ownedDepotIds are hydrated even if getGame is called before getLibrary.
         hydrateEntitlements(session, force = false)
 
-        val preferredLang = SteamLaunchResolver.steamLanguageForLocale(localeTag)
         hydrateFromDiskCache(listOf(appId))
         if (synchronized(lock) { !rawAppInfo.containsKey(appId) }) {
             fetchAndCacheAppInfo(session, listOf(appId))
@@ -204,6 +250,7 @@ class SteamCatalogRepository(
                 parsed
             }
             knownGames[appId] = merged
+            parsedLanguageByApp[appId] = preferredLang
             merged
         }
     }

@@ -189,7 +189,7 @@ class SteamPluginService : GameSourcePluginService() {
             val locale = req.locale?.takeIf { it.isNotBlank() } ?: lastHostLocale
             // Host normally calls getGame() before startInstall(); prefer that already-parsed record
             // so the Binder call does not block on a fresh PICS round-trip.
-            val game = catalog.getCachedGame(appId)?.takeIf { it.branches.isNotEmpty() }
+            val game = catalog.getCachedGame(appId, localeTag = locale)?.takeIf { it.branches.isNotEmpty() }
                 ?: catalog.getGame(appId, localeTag = locale)
                 ?: fail(PluginError.CODE_NOT_FOUND, R.string.error_not_found)
             if (!game.owned) {
