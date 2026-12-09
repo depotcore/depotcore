@@ -48,6 +48,17 @@ class ColdClientLaunchPreparerTest {
         assertTrue(userIni.contains("language=schinese"))
 
         assertEquals("[app::dlcs]\nunlock_all=0\n", ColdClientLaunchPreparer.buildGbeAppIni())
+        assertEquals(
+            "[app::dlcs]\nunlock_all=0\n1001=DLC 1001\n2002=Soundtrack Pack\n",
+            ColdClientLaunchPreparer.buildGbeAppIni(
+                mapOf(
+                    2002 to "Soundtrack\nPack",
+                    1001 to "   ",
+                    0 to "Ignored",
+                    -5 to "IgnoredNeg",
+                ),
+            ),
+        )
     }
 
     @Test

@@ -37,7 +37,10 @@ internal class SteamLaunchPreparer(
         val appId = req.sourceGameId?.toIntOrNull()?.takeIf { it > 0 } ?: return null
         return when (prefs.mode) {
             SteamRuntimeMode.DIRECT -> null
-            SteamRuntimeMode.OFFLINE_COLDCLIENT -> coldClientPreparer.prepare(appId, req, runtimeDir)
+            SteamRuntimeMode.OFFLINE_COLDCLIENT -> {
+                val entitledDlcs = catalog.getCachedGame(appId)?.ownedDlcIds.orEmpty().associateWith { "DLC $it" }
+                coldClientPreparer.prepare(appId, req, runtimeDir, entitledDlcs = entitledDlcs)
+            }
             SteamRuntimeMode.ONLINE_DOCKHOST -> prepareDockhost(appId, req, runtimeDir, sessionDir)
         }
     }

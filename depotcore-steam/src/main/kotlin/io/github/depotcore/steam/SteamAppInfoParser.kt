@@ -102,6 +102,18 @@ object SteamAppInfoParser {
         val owned = ownedAppIds.contains(appId) || branches.any { br ->
             br.depots.any { ownedDepotIds.contains(it.depotId) }
         }
+        val ownedDlcIds = LinkedHashSet<Int>()
+        for (dlcId in dlcSet) {
+            if (dlcId in ownedAppIds) ownedDlcIds += dlcId
+        }
+        for (br in branches) {
+            for (depot in br.depots) {
+                val dlcId = depot.dlcAppId
+                if (dlcId != null && (dlcId in ownedAppIds || depot.depotId in ownedDepotIds)) {
+                    ownedDlcIds += dlcId
+                }
+            }
+        }
 
         return SteamGameRecord(
             appId = appId,
@@ -121,6 +133,7 @@ object SteamAppInfoParser {
             depotFromApps = referencedApps,
             lastPlayedEpochSec = lastPlayedEpochSec,
             playtimeMinutes = playtimeMinutes,
+            ownedDlcIds = ownedDlcIds,
         )
     }
 

@@ -35,7 +35,13 @@ class ColdClientLaunchPreparer(
         identityProvider: () -> OfflineSteamIdentity = { OfflineSteamIdentity() },
     ) : this(ColdClientProvisioner(context, pack), identityProvider)
 
-    fun prepare(appId: Int, req: LaunchPrepareRequest, runtimeDir: FileBroker): LaunchPlan {
+    fun prepare(
+        appId: Int,
+        req: LaunchPrepareRequest,
+        runtimeDir: FileBroker,
+        entitledDlcs: Map<Int, String> = emptyMap(),
+        spoofOverlayEnabled: Boolean = false,
+    ): LaunchPlan {
         require(appId > 0) { "appId must be positive: $appId" }
         provisioner.ensureInstalled(runtimeDir)
 
@@ -66,8 +72,16 @@ class ColdClientLaunchPreparer(
         ColdClientProvisioner.writeText(
             runtimeDir,
             "$base/steam_settings/configs.app.ini",
-            buildGbeAppIni(),
+            buildGbeAppIni(entitledDlcs),
         )
+        val overlayMarkerPath = "$base/steam_settings/auto_send_invite.txt"
+        if (spoofOverlayEnabled) {
+            // Non-empty placeholder ID makes gbe_fork report IsOverlayEnabled() == true without
+            // injecting graphics hooks or auto-sending LAN invites to any real friend.
+            ColdClientProvisioner.writeText(runtimeDir, overlayMarkerPath, OVERLAY_SPOOF_PLACEHOLDER)
+        } else if (runtimeDir.stat(overlayMarkerPath) != null) {
+            runCatching { runtimeDir.delete(overlayMarkerPath, recursive = false) }
+        }
 
         return LaunchPlan().apply {
             executableBase = LaunchPlan.BASE_RUNTIME
@@ -112,7 +126,17 @@ class ColdClientLaunchPreparer(
             appendLine("language=$language")
         }
 
-        fun buildGbeAppIni(): String = "[app::dlcs]\nunlock_all=0\n"
+        fun buildGbeAppIni(entitledDlcs: Map<Int, String> = emptyMap()): String = buildString {
+            appendLine("[app::dlcs]")
+            appendLine("unlock_all=0")
+            for ((dlcId, rawName) in entitledDlcs.entries.sortedBy { it.key }) {
+                if (dlcId <= 0) continue
+                val cleanName = rawName.replace('\n', ' ').replace('\r', ' ').trim().ifEmpty { "DLC $dlcId" }
+                appendLine("$dlcId=$cleanName")
+            }
+        }
+
+        internal const val OVERLAY_SPOOF_PLACEHOLDER = "0\n"
 
         private fun envVar(name: String, value: String): LaunchEnvVar = LaunchEnvVar().apply {
             this.name = name

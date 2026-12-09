@@ -179,6 +179,7 @@ class SteamLayerTest {
         assertEquals("Hollow Knight", parsed.title)
         assertEquals("Team Cherry", parsed.developer)
         assertTrue(parsed.owned)
+        assertEquals(setOf(3675210), parsed.ownedDlcIds)
         assertTrue(parsed.hasWindowsSupport)
         assertNull(parsed.unsupportedAntiCheat)
 

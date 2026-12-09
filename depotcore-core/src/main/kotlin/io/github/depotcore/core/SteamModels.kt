@@ -88,6 +88,7 @@ data class SteamGameRecord(
     val depotFromApps: Set<Int> = emptySet(),
     val lastPlayedEpochSec: Long = 0L,
     val playtimeMinutes: Int = 0,
+    val ownedDlcIds: Set<Int> = emptySet(),
 ) {
     val storeUrl: String get() = "https://store.steampowered.com/app/$appId"
 
