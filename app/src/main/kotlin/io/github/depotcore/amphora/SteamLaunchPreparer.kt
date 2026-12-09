@@ -130,26 +130,31 @@ internal class SteamLaunchPreparer(
             authBytes.fill(0)
         }
 
-        // 2. Write appmanifest_<appId>.acf into sessionDir/library/steamapps/
-        val acf = buildAppManifestAcf(
-            appId = appId,
-            gameName = cachedGame?.title ?: "App $appId",
-            installDir = appId.toString(),
-            buildToken = req.buildToken,
-            lastOwnerSteamId = creds.steamId64,
-            language = language,
-        )
-        SteamRuntimeProvisioner.writeText(sessionDir, "library/steamapps/appmanifest_$appId.acf", acf)
-
-        // 3. Write libraryfolders.vdf into both steamapps/ and config/ inside runtimeDir/valve-steam/
-        val vdf = buildLibraryFoldersVdf(
-            primaryRootDos = steamRootDos,
-            sessionLibraryDos = libraryRootDos,
-            appId = appId,
-        )
         val valveDir = SteamRuntimeProvisioner.VALVE_DIR
-        SteamRuntimeProvisioner.writeText(runtimeDir, "$valveDir/steamapps/libraryfolders.vdf", vdf)
-        SteamRuntimeProvisioner.writeText(runtimeDir, "$valveDir/config/libraryfolders.vdf", vdf)
+        try {
+            // 2. Write appmanifest_<appId>.acf into sessionDir/library/steamapps/
+            val acf = buildAppManifestAcf(
+                appId = appId,
+                gameName = cachedGame?.title ?: "App $appId",
+                installDir = appId.toString(),
+                buildToken = req.buildToken,
+                lastOwnerSteamId = creds.steamId64,
+                language = language,
+            )
+            SteamRuntimeProvisioner.writeText(sessionDir, "library/steamapps/appmanifest_$appId.acf", acf)
+
+            // 3. Write libraryfolders.vdf into both steamapps/ and config/ inside runtimeDir/valve-steam/
+            val vdf = buildLibraryFoldersVdf(
+                primaryRootDos = steamRootDos,
+                sessionLibraryDos = libraryRootDos,
+                appId = appId,
+            )
+            SteamRuntimeProvisioner.writeText(runtimeDir, "$valveDir/steamapps/libraryfolders.vdf", vdf)
+            SteamRuntimeProvisioner.writeText(runtimeDir, "$valveDir/config/libraryfolders.vdf", vdf)
+        } catch (t: Throwable) {
+            runCatching { sessionDir.delete(AUTH_FILE_REL, recursive = false) }
+            throw t
+        }
 
         Log.i(TAG, "Prepared dockhost launch for appId=$appId option=$launchOptionKey")
 

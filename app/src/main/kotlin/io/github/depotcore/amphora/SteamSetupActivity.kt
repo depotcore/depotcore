@@ -47,6 +47,7 @@ class SteamSetupActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val vault = SteamPluginService.sharedVault(this)
+        val approvals = SteamPluginService.sharedHostApprovals(this)
         val sessionManager = SteamPluginService.sharedSessionManager(applicationContext)
         val callerUid = intent.getIntExtra(EXTRA_CALLER_UID, -1)
         val isWide = resources.configuration.smallestScreenWidthDp >= 600
@@ -128,8 +129,11 @@ class SteamSetupActivity : Activity() {
             },
         )
 
-        if (existing != null) {
-            buildSignedInContent(card, existing, sessionManager)
+        val needsHostApproval = callerUid > 0 && !approvals.isApproved(callerUid)
+        if (needsHostApproval) {
+            buildHostApprovalCard(card, callerUid, approvals, existing != null)
+        } else if (existing != null) {
+            buildSignedInContent(card, existing, sessionManager, approvals)
         } else {
             buildSignInContent(card, sessionManager)
         }
@@ -170,10 +174,99 @@ class SteamSetupActivity : Activity() {
         }
     }
 
+    private fun buildHostApprovalCard(
+        card: LinearLayout,
+        callerUid: Int,
+        approvals: HostApprovals,
+        alreadySignedIn: Boolean,
+    ) {
+        val packages = approvals.describeCaller(callerUid)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(COLOR_SURFACE_SUNKEN, COLOR_ACCENT, radiusDp = 12)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        box.addView(
+            TextView(this).apply {
+                text = getString(R.string.setup_host_auth_title)
+                setTextColor(COLOR_TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            },
+        )
+        box.addView(
+            TextView(this).apply {
+                text = getString(R.string.setup_host_auth_body)
+                setTextColor(COLOR_TEXT_MUTED)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(6), 0, dp(10))
+            },
+        )
+        for (info in packages) {
+            box.addView(
+                TextView(this).apply {
+                    text = getString(
+                        R.string.setup_host_entry_detail,
+                        info.label,
+                        info.packageName,
+                        HostApprovals.formatShortFingerprint(info.certSha256),
+                    )
+                    setTextColor(COLOR_TEXT)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.MONOSPACE
+                    background = roundedBox(COLOR_SURFACE_RAISED, COLOR_HAIRLINE, radiusDp = 8)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                },
+                fullWidthParams(bottomMarginDp = 8),
+            )
+        }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(6), 0, 0)
+        }
+        val denyBtn = actionButton(
+            label = getString(R.string.setup_host_auth_deny),
+            fill = Color.TRANSPARENT,
+            stroke = COLOR_HAIRLINE_STRONG,
+            textColor = COLOR_TEXT_MUTED,
+        ) {
+            setResult(RESULT_CANCELED)
+            finish()
+        }
+        val allowBtn = actionButton(
+            label = getString(R.string.setup_host_auth_allow),
+            fill = COLOR_ACCENT,
+            stroke = COLOR_ACCENT,
+            textColor = COLOR_CANVAS,
+            bold = true,
+        ) {
+            approvals.approveUid(callerUid)
+            if (alreadySignedIn) {
+                setResult(RESULT_OK)
+                finish()
+            } else {
+                recreate()
+            }
+        }.apply {
+            filterTouchesWhenObscured = true
+        }
+        buttons.addView(
+            denyBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            },
+        )
+        buttons.addView(allowBtn)
+        box.addView(buttons, fullWidthParams())
+        card.addView(box, fullWidthParams())
+    }
+
     private fun buildSignedInContent(
         card: LinearLayout,
         credentials: SteamCredentials,
         sessionManager: SteamSessionManager,
+        approvals: HostApprovals,
     ) {
         val accountBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -252,6 +345,54 @@ class SteamSetupActivity : Activity() {
         updateModeUi(runtimePrefs.mode)
         card.addView(modeBar, fullWidthParams())
         card.addView(modeDesc, fullWidthParams())
+
+        val approvedList = approvals.listApproved()
+        if (approvedList.isNotEmpty()) {
+            addDivider(card)
+            card.addView(fieldLabel(getString(R.string.setup_approved_hosts_label)))
+            val hostsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            for (host in approvedList) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundedBox(COLOR_SURFACE_SUNKEN, COLOR_HAIRLINE, radiusDp = 10)
+                    setPadding(dp(12), dp(8), dp(10), dp(8))
+                }
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                infoCol.addView(
+                    TextView(this).apply {
+                        text = getString(R.string.setup_host_entry_title, host.label, host.packageName)
+                        setTextColor(COLOR_TEXT)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    },
+                )
+                infoCol.addView(
+                    TextView(this).apply {
+                        text = host.shortFingerprint()
+                        setTextColor(COLOR_TEXT_FAINT)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                        typeface = Typeface.MONOSPACE
+                    },
+                )
+                row.addView(infoCol)
+                row.addView(
+                    actionButton(
+                        label = getString(R.string.setup_host_revoke),
+                        fill = Color.TRANSPARENT,
+                        stroke = COLOR_DANGER_SOFT,
+                        textColor = COLOR_DANGER,
+                    ) {
+                        approvals.revokePackage(host.packageName)
+                        recreate()
+                    },
+                )
+                hostsBox.addView(row, fullWidthParams(bottomMarginDp = 6))
+            }
+            card.addView(hostsBox, fullWidthParams())
+        }
 
         addDivider(card)
 

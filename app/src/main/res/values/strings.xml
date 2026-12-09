@@ -66,4 +66,14 @@
 
     <string name="notif_channel_name">Steam downloads</string>
     <string name="notif_downloading">Downloading %1$s</string>
+
+    <string name="setup_hint_approve_host">Approve this host app to access your Steam account</string>
+    <string name="setup_host_auth_title">Authorize host app?</string>
+    <string name="setup_host_auth_body">This app is requesting access to your Steam library, game downloads, and launch sessions. Only allow launchers you trust.</string>
+    <string name="setup_host_auth_allow">Allow Host</string>
+    <string name="setup_host_auth_deny">Deny</string>
+    <string name="setup_approved_hosts_label">Authorized host apps</string>
+    <string name="setup_host_revoke">Revoke</string>
+    <string name="setup_host_entry_detail">%1$s (%2$s)\nSHA-256: %3$s</string>
+    <string name="setup_host_entry_title">%1$s (%2$s)</string>
 </resources>

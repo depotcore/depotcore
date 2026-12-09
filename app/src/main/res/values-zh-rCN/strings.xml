@@ -66,4 +66,14 @@
 
     <string name="notif_channel_name">Steam 下载</string>
     <string name="notif_downloading">正在下载 %1$s</string>
+
+    <string name="setup_hint_approve_host">请先授权该宿主应用访问你的 Steam 账号</string>
+    <string name="setup_host_auth_title">是否授权此宿主应用？</string>
+    <string name="setup_host_auth_body">该应用正在请求访问你的 Steam 游戏库、下载任务与游戏启动会话（含在线登录交接）。请仅授权你信任的启动器。</string>
+    <string name="setup_host_auth_allow">允许访问</string>
+    <string name="setup_host_auth_deny">拒绝</string>
+    <string name="setup_approved_hosts_label">已授权的宿主应用</string>
+    <string name="setup_host_revoke">撤销</string>
+    <string name="setup_host_entry_detail">%1$s (%2$s)\nSHA-256: %3$s</string>
+    <string name="setup_host_entry_title">%1$s (%2$s)</string>
 </resources>

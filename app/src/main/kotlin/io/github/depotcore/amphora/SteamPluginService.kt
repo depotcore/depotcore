@@ -1,8 +1,11 @@
 package io.github.depotcore.amphora
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import build.amphora.plugin.ArtworkKind
 import build.amphora.plugin.Capability
@@ -49,18 +52,59 @@ class SteamPluginService : GameSourcePluginService() {
         Capability.CATALOG or Capability.INSTALL or Capability.SEARCH or Capability.FEEDS or Capability.LAUNCH_PREPARE
 
     private val vault by lazy { sharedVault(applicationContext) }
+    private val approvals by lazy { sharedHostApprovals(applicationContext) }
     private val catalog by lazy { sharedCatalog(applicationContext) }
     private val coordinator by lazy { sharedCoordinator(applicationContext) }
     private val launchPreparer by lazy { sharedLaunchPreparer(applicationContext) }
 
     @Volatile private var lastHostLocale: String = Locale.getDefault().toLanguageTag()
 
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            approvals.invalidateCache()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addDataScheme("package")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(packageReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(packageReceiver, filter)
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(packageReceiver) }
+        approvals.invalidateCache()
+        super.onDestroy()
+    }
+
+    private fun requireApprovedHost(callerUid: Int) {
+        if (!approvals.isApproved(callerUid)) {
+            throw SecurityException("Caller uid $callerUid is not authorized to access DepotCore Steam")
+        }
+    }
+
     override fun onHandshake(callerUid: Int, host: HostInfo): PluginInfo = PluginInfo().apply {
         host.locale?.takeIf { it.isNotBlank() }?.let { lastHostLocale = it }
+        val hostApproved = approvals.isApproved(callerUid)
         val configured = vault.hasStoredSession()
-        state = if (configured) PluginInfo.STATE_READY else PluginInfo.STATE_NEEDS_SETUP
-        accountName = if (configured) vault.cachedAccountDisplayName() else null
-        setupHint = if (configured) null else getString(R.string.setup_hint)
+        val ready = hostApproved && configured
+        state = if (ready) PluginInfo.STATE_READY else PluginInfo.STATE_NEEDS_SETUP
+        // Never expose the signed-in Steam account name to an unapproved caller.
+        accountName = if (ready) vault.cachedAccountDisplayName() else null
+        setupHint = when {
+            !hostApproved -> getString(R.string.setup_hint_approve_host)
+            !configured -> getString(R.string.setup_hint)
+            else -> null
+        }
         // C5: Always offer setupIntent (even when READY) so the host has a permanent Account/Settings entry.
         val intent = Intent(this@SteamPluginService, SteamSetupActivity::class.java)
             .putExtra(SteamSetupActivity.EXTRA_CALLER_UID, callerUid)
@@ -79,6 +123,7 @@ class SteamPluginService : GameSourcePluginService() {
     }
 
     override fun onListGames(callerUid: Int, pageToken: String?, pageSize: Int): CatalogPage = translateSdkErrors {
+        requireApprovedHost(callerUid)
         // pageToken == null is only the first page, not a user-requested refresh. Forcing a full
         // PICS refresh here made every catalog open pay for the entire library again and could
         // exceed the protocol's 10 s synchronous-call budget on large accounts.
@@ -88,6 +133,7 @@ class SteamPluginService : GameSourcePluginService() {
 
     override fun onSearchGames(callerUid: Int, query: String, pageToken: String?, pageSize: Int): CatalogPage =
         translateSdkErrors {
+            requireApprovedHost(callerUid)
             val clean = query.trim()
             if (clean.isEmpty()) return@translateSdkErrors onListGames(callerUid, pageToken, pageSize)
             val found = catalog.searchGames(clean, localeTag = lastHostLocale)
@@ -96,6 +142,7 @@ class SteamPluginService : GameSourcePluginService() {
 
     override fun onListFeedGames(callerUid: Int, feedId: String, pageToken: String?, pageSize: Int): CatalogPage =
         translateSdkErrors {
+            requireApprovedHost(callerUid)
             if (BROWSE_FEEDS.none { it.id == feedId }) {
                 fail(PluginError.CODE_NOT_FOUND, R.string.error_not_found)
             }
@@ -104,6 +151,7 @@ class SteamPluginService : GameSourcePluginService() {
         }
 
     override fun onGetGame(callerUid: Int, sourceGameId: String): SourceGame? = translateSdkErrors {
+        requireApprovedHost(callerUid)
         val appId = sourceGameId.toIntOrNull()?.takeIf { it > 0 } ?: return@translateSdkErrors null
         val game = catalog.getGame(appId, localeTag = lastHostLocale) ?: return@translateSdkErrors null
         SteamPluginMappers.toDetail(
@@ -116,6 +164,7 @@ class SteamPluginService : GameSourcePluginService() {
     }
 
     override fun onOpenArtwork(callerUid: Int, sourceGameId: String, kind: String): ParcelFileDescriptor? {
+        requireApprovedHost(callerUid)
         if (kind != ArtworkKind.COVER && kind != ArtworkKind.ICON && kind != ArtworkKind.HERO) return null
         val appId = sourceGameId.toIntOrNull()?.takeIf { it > 0 } ?: return null
         val urls = catalog.lookupArtworkUrls(appId)
@@ -132,6 +181,7 @@ class SteamPluginService : GameSourcePluginService() {
 
     override fun onStartInstall(callerUid: Int, req: InstallRequest, sink: FileBroker, cb: InstallCallback): String =
         translateSdkErrors {
+            requireApprovedHost(callerUid)
             val appId = req.sourceGameId?.toIntOrNull()?.takeIf { it > 0 }
                 ?: fail(PluginError.CODE_NOT_FOUND, R.string.error_not_found)
             val locale = req.locale?.takeIf { it.isNotBlank() } ?: lastHostLocale
@@ -155,10 +205,12 @@ class SteamPluginService : GameSourcePluginService() {
 
     override fun onAttachInstall(callerUid: Int, installId: String, sink: FileBroker, cb: InstallCallback) =
         translateSdkErrors {
+            requireApprovedHost(callerUid)
             coordinator.attach(callerUid, installId, sink, cb)
         }
 
     override fun onControlInstall(callerUid: Int, installId: String, action: Int) = translateSdkErrors {
+        requireApprovedHost(callerUid)
         coordinator.control(callerUid, installId, action)
     }
 
@@ -171,10 +223,12 @@ class SteamPluginService : GameSourcePluginService() {
         runtimeDir: FileBroker,
         sessionDir: FileBroker,
     ): LaunchPlan? = translateSdkErrors {
+        requireApprovedHost(callerUid)
         launchPreparer.prepare(req, runtimeDir, sessionDir)
     }
 
     override fun onSessionEnded(callerUid: Int, sessionId: String, sourceGameId: String) {
+        requireApprovedHost(callerUid)
         android.util.Log.i("SteamPluginService", "Session ended: $sessionId (appId=$sourceGameId)")
     }
 
@@ -219,9 +273,16 @@ class SteamPluginService : GameSourcePluginService() {
         private var catalogRepo: SteamCatalogRepository? = null
         private var installCoordinator: AmphoraInstallCoordinator? = null
         private var launchPreparerInstance: SteamLaunchPreparer? = null
+        private var hostApprovalsInstance: HostApprovals? = null
 
         internal fun sharedRuntimePrefs(context: Context): SteamRuntimePrefs =
             SteamRuntimePrefs(context.applicationContext)
+
+        @Synchronized
+        internal fun sharedHostApprovals(context: Context): HostApprovals =
+            hostApprovalsInstance ?: HostApprovals.create(context.applicationContext).also {
+                hostApprovalsInstance = it
+            }
 
         @Synchronized
         internal fun sharedLaunchPreparer(context: Context): SteamLaunchPreparer {
@@ -294,6 +355,7 @@ class SteamPluginService : GameSourcePluginService() {
 
         fun invalidateCaches() {
             catalogRepo?.invalidate()
+            hostApprovalsInstance?.invalidateCache()
         }
 
         fun isInstallRunning(installId: String): Boolean = installCoordinator?.isRunning(installId) == true
