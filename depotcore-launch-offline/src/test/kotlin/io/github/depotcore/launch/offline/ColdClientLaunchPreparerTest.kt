@@ -97,6 +97,38 @@ class ColdClientLaunchPreparerTest {
         }
     }
 
+    @Test
+    fun `SevenZExtractor decodes real gbe_fork BCJ2 solid 7z byte-identically when present`() {
+        val archive = File("/tmp/gbe-vs22.7z")
+        org.junit.Assume.assumeTrue("Local gbe_fork 7z fixture not staged at /tmp/gbe-vs22.7z", archive.isFile)
+
+        val expectedHashes = mapOf(
+            "steamclient.dll" to "64ce34be1c3ec008b6f661f7dc8e17ba7963cfa38e9a6b763ddf2b48e7cc4345",
+            "steamclient64.dll" to "319051c75609187f6d320b3df2d0da4eadbed72b4188144ff06fe6eff30a90d3",
+            "steamclient_loader_x64.exe" to "0c89b372ab57dd8c97480d22f2727d832daf59230472a1e5520c1b61c4371be1",
+            "steamclient_loader_x86.exe" to "093c6968a7f93e552af41b2a456032dc4d62ed8cb2398cbcbef2dad2ff3cfa63",
+            "GameOverlayRenderer.dll" to
+                "1d5774dc5e77f504babee197fece9eb36d913575fd77a29f7dfdc589f8ca65ab",
+            "GameOverlayRenderer64.dll" to
+                "2348ed930ab3b1bdc924103a41659e7a2acd61e8960d33719144db34d5538a75",
+            "extra_dlls/steamclient_extra_x64.dll" to
+                "b2cea3ff6a524463733d15bc3ab14cc4988dd1d0c972d8c6093912fd8ac56ac0",
+            "extra_dlls/steamclient_extra_x86.dll" to
+                "13910b9cfb79f17399bf9a1baa88f09aebc7e63386301faffe69648b93f4f561",
+        )
+        val prefix = "release/steamclient_experimental/"
+        val actualHashes = LinkedHashMap<String, String>()
+        val count = SevenZExtractor.extractMatching(
+            archiveFile = archive,
+            predicate = { it.startsWith(prefix) && it.removePrefix(prefix) in expectedHashes.keys },
+            onEntry = { normalized, stream, _ ->
+                actualHashes[normalized.removePrefix(prefix)] = sha256(stream.readBytes())
+            },
+        )
+        assertEquals(expectedHashes.size, count)
+        assertEquals(expectedHashes, actualHashes)
+    }
+
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }

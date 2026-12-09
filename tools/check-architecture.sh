@@ -13,7 +13,7 @@ if grep -rnE \
 fi
 
 echo "Checking :depotcore-core releaseRuntimeClasspath..."
-DEP_TREE="$(./gradlew :depotcore-core:dependencies --configuration releaseRuntimeClasspath --console=plain)"
+DEP_TREE="$(./gradlew -q :depotcore-core:dependencies --configuration releaseRuntimeClasspath --console=plain)"
 if printf '%s\n' "$DEP_TREE" | grep -iE 'javasteam|ktor|protobuf|bouncycastle|okhttp|amphora|depotcore-steam|depotcore-amphora|depotcore-launch-offline|commons-compress'; then
   echo "ERROR: Forbidden transitive dependency leaked into :depotcore-core releaseRuntimeClasspath!" >&2
   exit 1
@@ -28,7 +28,7 @@ if grep -rnE \
 fi
 
 echo "Checking :depotcore-amphora releaseRuntimeClasspath..."
-AMPHORA_DEP_TREE="$(./gradlew :depotcore-amphora:dependencies --configuration releaseRuntimeClasspath --console=plain)"
+AMPHORA_DEP_TREE="$(./gradlew -q :depotcore-amphora:dependencies --configuration releaseRuntimeClasspath --console=plain)"
 if printf '%s\n' "$AMPHORA_DEP_TREE" | grep -iE 'javasteam|ktor|protobuf|bouncycastle|okhttp|depotcore-steam|depotcore-launch-offline|commons-compress'; then
   echo "ERROR: Forbidden transitive dependency leaked into :depotcore-amphora releaseRuntimeClasspath!" >&2
   exit 1
@@ -43,7 +43,7 @@ if grep -rnE \
 fi
 
 echo "Checking :depotcore-launch-offline releaseRuntimeClasspath..."
-OFFLINE_DEP_TREE="$(./gradlew :depotcore-launch-offline:dependencies --configuration releaseRuntimeClasspath --console=plain)"
+OFFLINE_DEP_TREE="$(./gradlew -q :depotcore-launch-offline:dependencies --configuration releaseRuntimeClasspath --console=plain)"
 if printf '%s\n' "$OFFLINE_DEP_TREE" | grep -iE 'javasteam|ktor|protobuf|bouncycastle|okhttp|depotcore-steam'; then
   echo "ERROR: Forbidden transitive dependency leaked into :depotcore-launch-offline releaseRuntimeClasspath!" >&2
   exit 1

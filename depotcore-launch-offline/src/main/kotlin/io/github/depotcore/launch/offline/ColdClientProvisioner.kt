@@ -7,7 +7,6 @@ import build.amphora.plugin.FileBroker
 import build.amphora.plugin.PluginError
 import build.amphora.plugin.PluginException
 import build.amphora.plugin.pluginError
-import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -63,19 +62,17 @@ class ColdClientProvisioner(private val cacheRoot: File, val pack: OfflineRuntim
     }
 
     private fun extractAllowlisted7z(archive: File, runtimeDir: FileBroker) {
-        var extractedCount = 0
-        SevenZFile.Builder().setFile(archive).get().use { sevenZ ->
-            while (true) {
-                val entry = sevenZ.nextEntry ?: break
-                if (entry.isDirectory) continue
-                val normalized = entry.name.replace('\\', '/').trimStart('/')
-                if (!normalized.startsWith(pack.extractPrefix)) continue
+        val extractedCount = SevenZExtractor.extractMatching(
+            archiveFile = archive,
+            predicate = { normalized ->
+                normalized.startsWith(pack.extractPrefix) &&
+                    normalized.removePrefix(pack.extractPrefix) in pack.files
+            },
+            onEntry = { normalized, stream, _ ->
                 val rel = normalized.removePrefix(pack.extractPrefix)
-                if (rel !in pack.files) continue
-                writeStream(runtimeDir, "${pack.dirName}/$rel", sevenZ.getInputStream(entry))
-                extractedCount++
-            }
-        }
+                writeStream(runtimeDir, "${pack.dirName}/$rel", stream)
+            },
+        )
         if (extractedCount < pack.minExtractedFiles) {
             throw IOException("Incomplete ${pack.id} archive (extracted $extractedCount files)")
         }

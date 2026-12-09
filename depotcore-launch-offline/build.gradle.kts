@@ -52,8 +52,7 @@ val amphoraPluginApiVersion = providers.gradleProperty("amphora.pluginApiVersion
 dependencies {
     api(project(":depotcore-core"))
     api("build.amphora:amphora-plugin-api:$amphoraPluginApiVersion")
-    // On-device 7z extraction for the optional offline ColdClientLoader runtime pack.
-    implementation("org.apache.commons:commons-compress:1.27.1")
+    // Pure-Java LZMA/LZMA2/Delta/BCJ streams for SevenZExtractor (incl. BCJ2 multi-stream 7z).
     implementation("org.tukaani:xz:1.10")
 
     testImplementation("junit:junit:4.13.2")
