@@ -12,6 +12,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
 import android.util.Log
+import io.github.depotcore.amphora.bridge.R
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -23,13 +24,14 @@ import java.util.concurrent.ConcurrentHashMap
 class SteamTransferJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val installId = params.extras.getString(EXTRA_INSTALL_ID) ?: return false
-        val title = params.extras.getString(EXTRA_TITLE).orEmpty().ifBlank { getString(R.string.plugin_name) }
+        val notifTitle = notificationTitle ?: getString(R.string.depotcore_notif_title)
+        val title = params.extras.getString(EXTRA_TITLE).orEmpty().ifBlank { notifTitle }
         if (Build.VERSION.SDK_INT >= 34) {
             ensureChannel(this)
             val notification = Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle(getString(R.string.plugin_name))
-                .setContentText(getString(R.string.notif_downloading, title))
+                .setContentTitle(notifTitle)
+                .setContentText(getString(R.string.depotcore_notif_downloading, title))
                 .setOngoing(true)
                 .build()
             setNotification(
@@ -40,7 +42,7 @@ class SteamTransferJobService : JobService() {
             )
         }
         activeJobs[installId] = this to params
-        if (!SteamPluginService.isInstallRunning(installId)) {
+        if (!runningCheck(installId)) {
             activeJobs.remove(installId)
             return false
         }
@@ -65,6 +67,31 @@ class SteamTransferJobService : JobService() {
         private const val JOB_ID_BASE = 0x53540000
 
         private val activeJobs = ConcurrentHashMap<String, Pair<SteamTransferJobService, JobParameters>>()
+
+        @Volatile private var runningCheck: (String) -> Boolean = { false }
+
+        @Volatile private var notificationTitle: String? = null
+
+        @Volatile private var notificationChannelName: String? = null
+
+        /** Creates a [SteamTransferAnchor] backed by this [JobService] and registers [isRunning]. */
+        fun createAnchor(
+            context: Context,
+            notificationTitle: String? = null,
+            channelName: String? = null,
+            isRunning: (String) -> Boolean,
+        ): SteamTransferAnchor {
+            val appCtx = context.applicationContext
+            runningCheck = isRunning
+            if (!notificationTitle.isNullOrBlank()) this.notificationTitle = notificationTitle
+            if (!channelName.isNullOrBlank()) this.notificationChannelName = channelName
+            return object : SteamTransferAnchor {
+                override fun start(installId: String, title: String, estimatedBytes: Long, allowMetered: Boolean) =
+                    startAnchor(appCtx, installId, title, estimatedBytes, allowMetered)
+
+                override fun stop(installId: String) = stopAnchor(appCtx, installId)
+            }
+        }
 
         fun startAnchor(
             context: Context,
@@ -115,7 +142,7 @@ class SteamTransferJobService : JobService() {
             if (manager.getNotificationChannel(CHANNEL_ID) != null) return
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                context.getString(R.string.notif_channel_name),
+                notificationChannelName ?: context.getString(R.string.depotcore_notif_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
             )
             manager.createNotificationChannel(channel)

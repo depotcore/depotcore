@@ -321,8 +321,9 @@ class SteamPluginTest {
             coordinator.control(500, id, InstallAction.PAUSE)
             assertTrue(cb1.awaitStatus(InstallState.STATUS_PAUSED))
 
+            val beforeResume = cb1.states.size
             coordinator.control(500, id, InstallAction.RESUME)
-            assertTrue(cb1.awaitStatus(InstallState.STATUS_RUNNING, minIndex = cb1.states.size))
+            assertTrue(cb1.awaitStatus(InstallState.STATUS_RUNNING, minIndex = beforeResume))
 
             coordinator.onHostDisconnected(500, id)
             assertTrue(cb1.awaitStatus(InstallState.STATUS_WAITING_HOST))

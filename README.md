@@ -9,13 +9,20 @@ Modular Android/Kotlin game-depot SDKs and a reference multi-source companion pl
 Dependencies strictly flow in one direction:
 
 ```text
-:app  ──►  :depotcore-steam  ──►  :depotcore-core
+:depotcore-core          (zero JavaSteam, zero Amphora, zero account layer)
+     ▲          ▲
+     │          │
+:depotcore-steam  :depotcore-amphora   (zero JavaSteam, zero account layer)
+     ▲          ▲
+     └────┬─────┘
+        :app             (reference Steam companion APK)
 ```
 
-| Module | Maven Central Coordinates | Package | Role |
+| Module | Maven Coordinates | Package | Role |
 |---|---|---|---|
 | `:depotcore-core` | `io.github.depotcore:depotcore-core:0.2.0` | `io.github.depotcore.core` | Zero-account, zero-JavaSteam, zero-Ktor depot engine: convergent downloader (`SteamDepotDownloader`), pure Kotlin chunk codec (AES-256-ECB/CBC, Valve Adler-32, VZip LZMA, VZstd 16 KB aligned, ZIP, SHA-1), `DepotFileSink` / `LocalDirectoryFileSink`, `ChunkCheckpointStore`, byte-level `SteamManifestCache`, and `SteamLaunchResolver` / `ExePicker`. |
 | `:depotcore-steam` | `io.github.depotcore:depotcore-steam:0.2.0` | `io.github.depotcore.steam` | Optional Steam account layer built on JavaSteam 1.8.0 (MIT): CM session & QR/password auth (`SteamSessionManager`), `AndroidKeystoreCredentialVault`, PICS catalog & disk VDF cache (`SteamCatalogRepository`, `SteamAppInfoParser`, `SteamPicsCache`), `SteamStoreHttpClient`, and `JavaSteamDepotSource`. |
+| `:depotcore-amphora` | `io.github.depotcore:depotcore-amphora:0.2.0` | `io.github.depotcore.amphora` | Reusable Amphora Plugin Protocol v1.1 bridge built only on `:depotcore-core` + `amphora-plugin-api` (zero JavaSteam / account dependencies): `AmphoraBrokerSink`, `AmphoraInstallCoordinator`, `SteamInstallStore`, `SteamPluginMappers` / `CatalogSlicer`, and `SteamTransferJobService`. |
 | `:app` | *(not published)* | `io.github.depotcore.amphora` | Reference Amphora Plugin Protocol v1.1 companion APK (`CATALOG \| INSTALL \| SEARCH \| FEEDS \| LAUNCH_PREPARE`, zero storage permissions, bidirectional caller host-authorization gate). |
 
 ## Highlights
@@ -52,13 +59,16 @@ bash tools/check-architecture.sh
 ./gradlew spotlessCheck \
   :depotcore-core:testDebugUnitTest \
   :depotcore-steam:testDebugUnitTest \
+  :depotcore-amphora:testDebugUnitTest \
   :depotcore-core:lint \
   :depotcore-steam:lint \
+  :depotcore-amphora:lint \
   :depotcore-core:assembleRelease \
-  :depotcore-steam:assembleRelease
+  :depotcore-steam:assembleRelease \
+  :depotcore-amphora:assembleRelease
 
 # Local Maven publish (generates release AAR + sources + javadoc + POM)
-./gradlew :depotcore-core:publishToMavenLocal :depotcore-steam:publishToMavenLocal
+./gradlew :depotcore-core:publishToMavenLocal :depotcore-steam:publishToMavenLocal :depotcore-amphora:publishToMavenLocal
 
 # Full build including the reference Amphora companion APK
 ./gradlew spotlessCheck testDebugUnitTest lint :app:assembleRelease

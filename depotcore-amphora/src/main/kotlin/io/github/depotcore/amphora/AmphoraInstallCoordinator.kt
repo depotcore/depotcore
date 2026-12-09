@@ -35,7 +35,7 @@ interface SteamTransferAnchor {
 
 /**
  * Thin Amphora Plugin Protocol v1.0 install coordinator delegating all Steam depot transfer work
- * to `:steam-sdk`'s [SteamDepotDownloader].
+ * to `:depotcore-core`'s [SteamDepotDownloader].
  *
  * Enforces per-`callerUid` isolation (`callerUid to installId`), persistent crash-recovery
  * (`attachInstall`), and `onHostDisconnected` -> `STATUS_WAITING_HOST` transitions.

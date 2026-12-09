@@ -339,16 +339,12 @@ class SteamPluginService : GameSourcePluginService() {
                     store = store,
                     gameLookup = { appId, locale -> sharedCatalog(appCtx).getGame(appId, locale) },
                     message = { code -> errorMessage(appCtx, code) },
-                    anchor = object : SteamTransferAnchor {
-                        override fun start(
-                            installId: String,
-                            title: String,
-                            estimatedBytes: Long,
-                            allowMetered: Boolean,
-                        ) = SteamTransferJobService.startAnchor(appCtx, installId, title, estimatedBytes, allowMetered)
-
-                        override fun stop(installId: String) = SteamTransferJobService.stopAnchor(appCtx, installId)
-                    },
+                    anchor = SteamTransferJobService.createAnchor(
+                        context = appCtx,
+                        notificationTitle = appCtx.getString(R.string.plugin_name),
+                        channelName = appCtx.getString(R.string.notif_channel_name),
+                        isRunning = ::isInstallRunning,
+                    ),
                 )
             }.also { installCoordinator = it }
         }

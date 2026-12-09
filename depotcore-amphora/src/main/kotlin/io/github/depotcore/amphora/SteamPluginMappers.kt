@@ -18,8 +18,8 @@ import io.github.depotcore.core.SteamException
 import io.github.depotcore.core.SteamGameRecord
 import io.github.depotcore.core.SteamLaunchTarget
 
-/** Maps `:steam-sdk` domain models and exceptions onto Amphora Plugin Protocol v1.0 Parcelables. */
-internal object SteamPluginMappers {
+/** Maps `:depotcore-core` domain models and exceptions onto Amphora Plugin Protocol v1.0 Parcelables. */
+object SteamPluginMappers {
     private const val MAX_SUMMARY_CHARS = 240
 
     fun toPluginErrorCode(code: SteamErrorCode): Int = when (code) {
@@ -179,7 +179,7 @@ object CatalogSlicer {
         }
     }
 
-    internal fun estimateBytes(g: SourceGame): Int {
+    fun estimateBytes(g: SourceGame): Int {
         var bytes = 96
         bytes += utf16Bytes(g.sourceGameId)
         bytes += utf16Bytes(g.title)

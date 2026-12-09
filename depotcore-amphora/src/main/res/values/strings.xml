@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="depotcore_notif_channel_name">Game downloads</string>
+    <string name="depotcore_notif_title">DepotCore</string>
+    <string name="depotcore_notif_downloading">Downloading %1$s</string>
+</resources>

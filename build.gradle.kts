@@ -7,7 +7,12 @@ plugins {
 
 spotless {
     kotlin {
-        target("depotcore-core/src/**/*.kt", "depotcore-steam/src/**/*.kt", "app/src/**/*.kt")
+        target(
+            "depotcore-core/src/**/*.kt",
+            "depotcore-steam/src/**/*.kt",
+            "depotcore-amphora/src/**/*.kt",
+            "app/src/**/*.kt",
+        )
         ktlint("1.7.1").editorConfigOverride(
             mapOf(
                 "ktlint_code_style" to "intellij_idea",
@@ -16,7 +21,13 @@ spotless {
         )
     }
     kotlinGradle {
-        target("*.gradle.kts", "depotcore-core/*.gradle.kts", "depotcore-steam/*.gradle.kts", "app/*.gradle.kts")
+        target(
+            "*.gradle.kts",
+            "depotcore-core/*.gradle.kts",
+            "depotcore-steam/*.gradle.kts",
+            "depotcore-amphora/*.gradle.kts",
+            "app/*.gradle.kts",
+        )
         ktlint("1.7.1").editorConfigOverride(
             mapOf(
                 "ktlint_code_style" to "intellij_idea",

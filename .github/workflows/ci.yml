@@ -34,11 +34,14 @@ jobs:
           ./gradlew --console=plain spotlessCheck \
             :depotcore-core:testDebugUnitTest \
             :depotcore-steam:testDebugUnitTest \
+            :depotcore-amphora:testDebugUnitTest \
             :app:testDebugUnitTest \
             :depotcore-core:lint \
             :depotcore-steam:lint \
+            :depotcore-amphora:lint \
             :app:lint \
             :depotcore-core:assembleRelease \
             :depotcore-steam:assembleRelease \
+            :depotcore-amphora:assembleRelease \
             :app:assembleRelease \
             "${EXTRA[@]}"

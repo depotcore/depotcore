@@ -25,4 +25,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "depotcore"
-include(":depotcore-core", ":depotcore-steam", ":app")
+include(":depotcore-core", ":depotcore-steam", ":depotcore-amphora", ":app")

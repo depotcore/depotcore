@@ -13,9 +13,9 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 
 /**
- * Adapts Amphora's out-of-process [FileBroker] to `:steam-sdk`'s [DepotFileSink].
+ * Adapts Amphora's out-of-process [FileBroker] to `:depotcore-core`'s [DepotFileSink].
  *
- * Translates Binder `DeadObjectException` into [SinkDisconnectedException] so `:steam-sdk`'s
+ * Translates Binder `DeadObjectException` into [SinkDisconnectedException] so `:depotcore-core`'s
  * downloader automatically pauses in `WAITING_SINK` (`STATUS_WAITING_HOST`) and resumes when
  * the host reconnects.
  */
