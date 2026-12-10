@@ -6,7 +6,7 @@ plugins {
 val publishGroup = System.getenv("GROUP")?.takeIf { it.isNotBlank() } ?: "io.github.depotcore"
 val publishVersion = providers.gradleProperty("depotcore.publishVersion").orNull?.takeIf { it.isNotBlank() }
     ?: System.getenv("VERSION")?.takeIf { it.isNotBlank() }
-    ?: "0.3.0-alpha.1"
+    ?: "0.3.0-alpha.2"
 
 group = publishGroup
 version = publishVersion
@@ -47,7 +47,7 @@ android {
     }
 }
 
-val amphoraPluginApiVersion = providers.gradleProperty("amphora.pluginApiVersion").getOrElse("0.3.0-alpha.1")
+val amphoraPluginApiVersion = providers.gradleProperty("amphora.pluginApiVersion").getOrElse("0.3.0-alpha.2")
 
 dependencies {
     api(project(":depotcore-core"))

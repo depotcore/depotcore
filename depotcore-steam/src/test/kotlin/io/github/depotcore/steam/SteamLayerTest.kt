@@ -5,6 +5,8 @@ import `in`.dragonbra.javasteam.types.DepotManifest
 import `in`.dragonbra.javasteam.types.KeyValue
 import `in`.dragonbra.javasteam.util.Adler32
 import io.github.depotcore.core.SteamChunkCodec
+import io.github.depotcore.core.SteamCompatTier
+import io.github.depotcore.core.SteamControllerSupport
 import io.github.depotcore.core.SteamLaunchResolver
 import io.github.depotcore.core.SteamManifestCache
 import org.junit.Assert.assertArrayEquals
@@ -469,5 +471,122 @@ class SteamLayerTest {
         )
         assertFalse(AndroidKeystoreCredentialVault.isPermanentVaultError(java.security.KeyStoreException("transient")))
         assertFalse(AndroidKeystoreCredentialVault.isPermanentVaultError(RuntimeException("binder hiccup")))
+    }
+
+    @Test
+    fun appInfoParserExtractsSteamFrameCompatControllerAndDirectTouchHints() {
+        val verifiedVdf = """
+            "appinfo"
+            {
+                "common"
+                {
+                    "name" "Stardew Valley"
+                    "type" "Game"
+                    "oslist" "windows"
+                    "controller_support" "full"
+                    "steam_frame_compatibility"
+                    {
+                        "category" "3"
+                        "configuration" { "tso_enable" "0" }
+                        "tests"
+                        {
+                            "0" { "display" "4" "token" "#SteamFrame_TestResult_DefaultControllerConfigFullyFunctional" }
+                        }
+                    }
+                }
+                "depots"
+                {
+                    "413151" { "manifests" { "public" { "gid" "1" "size" "100" } } }
+                    "branches" { "public" { "buildid" "1" } }
+                }
+            }
+        """.trimIndent()
+        val verified = SteamAppInfoParser.parseAppInfo(
+            413150,
+            1,
+            KeyValue.loadFromString(verifiedVdf)!!,
+            setOf(413150),
+            emptySet(),
+        )!!
+        assertEquals(SteamCompatTier.VERIFIED, verified.compatTier)
+        assertNull("passing display=4 tests should not clutter compatNote", verified.compatNote)
+        assertEquals(SteamControllerSupport.FULL, verified.controllerSupport)
+        assertFalse(verified.preferDirectTouch)
+        assertNull(verified.unsupportedAntiCheat)
+
+        val heavyGpuVdf = """
+            "appinfo"
+            {
+                "common"
+                {
+                    "name" "Witcher 3"
+                    "type" "Game"
+                    "oslist" "windows"
+                    "controller_support" "partial"
+                    "steam_frame_compatibility"
+                    {
+                        "category" "1"
+                        "tests"
+                        {
+                            "0" { "display" "2" "token" "#SteamFrame_TestResult_UnsupportedGraphicsPerformance" }
+                        }
+                    }
+                }
+                "extended" { "absolutemousecoordinates" "1" }
+                "depots"
+                {
+                    "292031" { "manifests" { "public" { "gid" "1" "size" "100" } } }
+                    "branches" { "public" { "buildid" "1" } }
+                }
+            }
+        """.trimIndent()
+        val heavyGpu = SteamAppInfoParser.parseAppInfo(
+            292030,
+            1,
+            KeyValue.loadFromString(heavyGpuVdf)!!,
+            setOf(292030),
+            emptySet(),
+        )!!
+        assertEquals(SteamCompatTier.UNSUPPORTED, heavyGpu.compatTier)
+        assertEquals("Heavy graphics load", heavyGpu.compatNote)
+        assertNull("GPU performance warning must not trigger anti-cheat block", heavyGpu.unsupportedAntiCheat)
+        assertEquals(SteamControllerSupport.PARTIAL, heavyGpu.controllerSupport)
+        assertTrue("absolutemousecoordinates=1 sets preferDirectTouch", heavyGpu.preferDirectTouch)
+
+        val antiCheatVdf = """
+            "appinfo"
+            {
+                "common"
+                {
+                    "name" "AC Shooter"
+                    "type" "Game"
+                    "oslist" "windows"
+                    "steam_frame_compatibility"
+                    {
+                        "category" "1"
+                        "tests"
+                        {
+                            "0" { "display" "2" "token" "#SteamFrame_TestResult_UnsupportedAntiCheatConfiguration" }
+                        }
+                    }
+                }
+                "depots"
+                {
+                    "999001" { "manifests" { "public" { "gid" "1" "size" "100" } } }
+                    "branches" { "public" { "buildid" "1" } }
+                }
+            }
+        """.trimIndent()
+        val ac = SteamAppInfoParser.parseAppInfo(
+            999000,
+            1,
+            KeyValue.loadFromString(antiCheatVdf)!!,
+            setOf(999000),
+            emptySet(),
+        )!!
+        assertEquals(SteamCompatTier.UNSUPPORTED, ac.compatTier)
+        assertEquals("Anti-Cheat", ac.unsupportedAntiCheat)
+        assertEquals(SteamControllerSupport.NONE, ac.controllerSupport)
+        assertTrue("mouse-only games prefer direct touch", ac.preferDirectTouch)
     }
 }

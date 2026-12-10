@@ -93,6 +93,22 @@ data class SteamSaveFileRule(
     val recursive: Boolean = false,
 )
 
+/** ARM64 / Steam Frame compatibility tier parsed from `common.steam_frame_compatibility.category`. */
+enum class SteamCompatTier {
+    UNKNOWN,
+    UNSUPPORTED,
+    PLAYABLE,
+    VERIFIED,
+}
+
+/** Native gamepad support level parsed from `common.controller_support`. */
+enum class SteamControllerSupport {
+    UNKNOWN,
+    NONE,
+    PARTIAL,
+    FULL,
+}
+
 /** Unified Steam game representation used across library, search, feeds, and downloader. */
 data class SteamGameRecord(
     val appId: Int,
@@ -117,6 +133,14 @@ data class SteamGameRecord(
     val sharedRedistDepotIds: Set<Int> = emptySet(),
     /** Windows save file locations declared in Steam AppInfo `ufs.savefiles`. */
     val cloudSavePaths: List<SteamSaveFileRule> = emptyList(),
+    /** Valve ARM64 / Steam Frame compatibility tier (`common.steam_frame_compatibility.category`). */
+    val compatTier: SteamCompatTier = SteamCompatTier.UNKNOWN,
+    /** Concise human-readable caveat or unsupported reason from `steam_frame_compatibility.tests`. */
+    val compatNote: String? = null,
+    /** Controller support level declared in `common.controller_support`. */
+    val controllerSupport: SteamControllerSupport = SteamControllerSupport.UNKNOWN,
+    /** True when the game expects direct/absolute pointer input (`extended.absolutemousecoordinates` or mouse-only). */
+    val preferDirectTouch: Boolean = false,
 ) {
     val storeUrl: String get() = "https://store.steampowered.com/app/$appId"
 

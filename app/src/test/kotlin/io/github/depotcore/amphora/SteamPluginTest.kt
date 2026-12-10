@@ -2,6 +2,8 @@ package io.github.depotcore.amphora
 
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
+import build.amphora.plugin.CompatTier
+import build.amphora.plugin.ControllerSupport
 import build.amphora.plugin.FileBroker
 import build.amphora.plugin.FileListPage
 import build.amphora.plugin.FileStat
@@ -25,6 +27,8 @@ import io.github.depotcore.core.SteamArtworkUrls
 import io.github.depotcore.core.SteamBinaryArch
 import io.github.depotcore.core.SteamBranchSpec
 import io.github.depotcore.core.SteamChunkCodec
+import io.github.depotcore.core.SteamCompatTier
+import io.github.depotcore.core.SteamControllerSupport
 import io.github.depotcore.core.SteamDepotDownloader
 import io.github.depotcore.core.SteamDepotSource
 import io.github.depotcore.core.SteamDepotSpec
@@ -70,11 +74,19 @@ class SteamPluginTest {
             branches = emptyList(),
             launchEntries = emptyList(),
             artwork = SteamArtworkUrls(emptyList(), emptyList(), emptyList()),
+            compatTier = SteamCompatTier.PLAYABLE,
+            compatNote = "Lower graphics settings recommended",
+            controllerSupport = SteamControllerSupport.FULL,
+            preferDirectTouch = false,
         )
         val summary = SteamPluginMappers.toSummary(storeItem, "no win") { "AC: $it" }
         assertNull(summary.unsupportedReason)
         assertFalse(summary.owned)
         assertEquals("USD 59.99", summary.priceLabel)
+        assertEquals(CompatTier.PLAYABLE, summary.compatTier)
+        assertEquals("Lower graphics settings recommended", summary.compatNote)
+        assertEquals(ControllerSupport.FULL, summary.controllerSupport)
+        assertFalse(summary.preferDirectTouch)
     }
 
     @Test

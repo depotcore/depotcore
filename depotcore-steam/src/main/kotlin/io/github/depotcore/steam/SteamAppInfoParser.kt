@@ -4,7 +4,10 @@ import `in`.dragonbra.javasteam.types.KeyValue
 import io.github.depotcore.core.DepotSelector
 import io.github.depotcore.core.SteamArtworkUrls
 import io.github.depotcore.core.SteamBranchSpec
+import io.github.depotcore.core.SteamCompatTier
+import io.github.depotcore.core.SteamControllerSupport
 import io.github.depotcore.core.SteamDepotSpec
+import io.github.depotcore.core.SteamFrameCompat
 import io.github.depotcore.core.SteamGameRecord
 import io.github.depotcore.core.SteamLaunchEntry
 import io.github.depotcore.core.SteamLaunchResolver
@@ -76,7 +79,13 @@ object SteamAppInfoParser {
         val extended = root["extended"]
         val isFree = extended["isfreeapp"].asBoolean(false) || common["isfreeapp"].asBoolean(false)
         val dlcSet = parseDlcList(extended["listofdlc"].asString())
+        val (compatTier, compatNote) = parseFrameCompatibility(common["steam_frame_compatibility"])
         val antiCheat = detectUnsupportedAntiCheat(common, extended)
+        val controllerSupport = SteamFrameCompat.parseControllerSupport(common["controller_support"].asString())
+        val preferDirectTouch = SteamFrameCompat.preferDirectTouch(
+            absoluteMouseCoordinates = extended["absolutemousecoordinates"].asBoolean(false),
+            controllerSupport = controllerSupport,
+        )
 
         val depotsNode = root["depots"]
         val referencedApps = collectDepotFromApps(depotsNode)
@@ -140,6 +149,10 @@ object SteamAppInfoParser {
             ownedDlcIds = ownedDlcIds,
             sharedRedistDepotIds = sharedRedistDepots,
             cloudSavePaths = cloudSavePaths,
+            compatTier = compatTier,
+            compatNote = compatNote,
+            controllerSupport = controllerSupport,
+            preferDirectTouch = preferDirectTouch,
         )
     }
 
@@ -521,20 +534,34 @@ object SteamAppInfoParser {
                 }
             }
         }
-        val deckCompat = common["steam_deck_compatibility"]
-        if (deckCompat !== KeyValue.INVALID && deckCompat["category"].asInteger(0) == 1) {
-            val tests = deckCompat["tests"]
-            if (tests !== KeyValue.INVALID) {
-                for (t in tests.children) {
-                    val token = t["token"].asString()?.lowercase(Locale.ROOT).orEmpty()
-                    if ("anticheat" in token && "unsupported" in token) {
-                        return "Anti-Cheat"
-                    }
+        for (compatKey in listOf("steam_frame_compatibility", "steam_deck_compatibility")) {
+            val compat = common[compatKey]
+            if (compat !== KeyValue.INVALID) {
+                val category = compat["category"].asInteger(0)
+                val tests = compat["tests"]
+                if (tests !== KeyValue.INVALID) {
+                    val tokens = tests.children.mapNotNull { it["token"].asString() }
+                    SteamFrameCompat.detectAntiCheatFromTokens(category, tokens)?.let { return it }
                 }
             }
         }
         val antiCheatExt = extended["anticheat"].asString()?.trim()
         if (!antiCheatExt.isNullOrEmpty()) return antiCheatExt
         return null
+    }
+
+    private fun parseFrameCompatibility(frameNode: KeyValue): Pair<SteamCompatTier, String?> {
+        if (frameNode === KeyValue.INVALID) return SteamCompatTier.UNKNOWN to null
+        val tier = SteamFrameCompat.parseCategory(frameNode["category"].asInteger(0))
+        val testsNode = frameNode["tests"]
+        val tests = if (testsNode !== KeyValue.INVALID) {
+            testsNode.children.mapNotNull { child ->
+                val token = child["token"].asString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                child["display"].asInteger(0) to token
+            }
+        } else {
+            emptyList()
+        }
+        return tier to SteamFrameCompat.summarizeTestTokens(tests)
     }
 }

@@ -1,6 +1,8 @@
 package io.github.depotcore.amphora
 
 import build.amphora.plugin.CatalogPage
+import build.amphora.plugin.CompatTier
+import build.amphora.plugin.ControllerSupport
 import build.amphora.plugin.GameVariant
 import build.amphora.plugin.InstallProgress
 import build.amphora.plugin.InstallState
@@ -13,6 +15,8 @@ import build.amphora.plugin.pluginError
 import io.github.depotcore.core.DepotDownloadProgress
 import io.github.depotcore.core.DepotDownloadStatus
 import io.github.depotcore.core.SteamBranchSpec
+import io.github.depotcore.core.SteamCompatTier
+import io.github.depotcore.core.SteamControllerSupport
 import io.github.depotcore.core.SteamErrorCode
 import io.github.depotcore.core.SteamException
 import io.github.depotcore.core.SteamGameRecord
@@ -106,7 +110,25 @@ object SteamPluginMappers {
             storeUrl = game.storeUrl
             owned = game.canInstallForAccount
             priceLabel = if (game.owned) null else game.priceDisplay
+            compatTier = toCompatTier(game.compatTier)
+            compatNote = game.compatNote?.take(MAX_SUMMARY_CHARS)
+            controllerSupport = toControllerSupport(game.controllerSupport)
+            preferDirectTouch = game.preferDirectTouch
         }
+
+    fun toCompatTier(tier: SteamCompatTier): Int = when (tier) {
+        SteamCompatTier.UNKNOWN -> CompatTier.UNKNOWN
+        SteamCompatTier.UNSUPPORTED -> CompatTier.UNSUPPORTED
+        SteamCompatTier.PLAYABLE -> CompatTier.PLAYABLE
+        SteamCompatTier.VERIFIED -> CompatTier.VERIFIED
+    }
+
+    fun toControllerSupport(support: SteamControllerSupport): Int = when (support) {
+        SteamControllerSupport.UNKNOWN -> ControllerSupport.UNKNOWN
+        SteamControllerSupport.NONE -> ControllerSupport.NONE
+        SteamControllerSupport.PARTIAL -> ControllerSupport.PARTIAL
+        SteamControllerSupport.FULL -> ControllerSupport.FULL
+    }
 
     fun toDetail(
         game: SteamGameRecord,
@@ -180,7 +202,7 @@ object CatalogSlicer {
     }
 
     fun estimateBytes(g: SourceGame): Int {
-        var bytes = 96
+        var bytes = 112
         bytes += utf16Bytes(g.sourceGameId)
         bytes += utf16Bytes(g.title)
         bytes += utf16Bytes(g.developer)
@@ -189,6 +211,7 @@ object CatalogSlicer {
         bytes += utf16Bytes(g.summary)
         bytes += utf16Bytes(g.storeUrl)
         bytes += utf16Bytes(g.priceLabel)
+        bytes += utf16Bytes(g.compatNote)
         for (v in g.variants.orEmpty()) {
             bytes += 48 + utf16Bytes(v.id) + utf16Bytes(v.label) + utf16Bytes(v.buildToken)
         }
