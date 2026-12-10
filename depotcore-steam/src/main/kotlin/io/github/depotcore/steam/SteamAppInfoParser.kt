@@ -8,6 +8,7 @@ import io.github.depotcore.core.SteamDepotSpec
 import io.github.depotcore.core.SteamGameRecord
 import io.github.depotcore.core.SteamLaunchEntry
 import io.github.depotcore.core.SteamLaunchResolver
+import io.github.depotcore.core.SteamSaveFileRule
 import java.util.Locale
 
 /**
@@ -79,6 +80,8 @@ object SteamAppInfoParser {
 
         val depotsNode = root["depots"]
         val referencedApps = collectDepotFromApps(depotsNode)
+        val sharedRedistDepots = collectSharedRedistDepots(depotsNode)
+        val cloudSavePaths = parseSaveFiles(root["ufs"]["savefiles"])
         val branches = parseBranches(
             appId = appId,
             depotsNode = depotsNode,
@@ -135,8 +138,50 @@ object SteamAppInfoParser {
             lastPlayedEpochSec = lastPlayedEpochSec,
             playtimeMinutes = playtimeMinutes,
             ownedDlcIds = ownedDlcIds,
+            sharedRedistDepotIds = sharedRedistDepots,
+            cloudSavePaths = cloudSavePaths,
         )
     }
+
+    /** Extracts Steamworks Common Redistributables (`228980` / `sharedinstall`) depot IDs. */
+    fun collectSharedRedistDepots(depotsNode: KeyValue): Set<Int> {
+        if (depotsNode === KeyValue.INVALID) return emptySet()
+        val ids = LinkedHashSet<Int>()
+        for (child in depotsNode.children) {
+            val key = child.name ?: continue
+            if (key in NON_DEPOT_KEYS) continue
+            val depotId = key.toIntOrNull() ?: continue
+            val fromApp = child["depotfromapp"].asInteger(0)
+            if (child["sharedinstall"].asBoolean(false) || fromApp == COMMON_REDIST_APP_ID) {
+                ids += depotId
+            }
+        }
+        return ids
+    }
+
+    /** Extracts Windows save locations from Steam AppInfo `ufs.savefiles`. */
+    fun parseSaveFiles(saveFilesNode: KeyValue): List<SteamSaveFileRule> {
+        if (saveFilesNode === KeyValue.INVALID) return emptyList()
+        val out = ArrayList<SteamSaveFileRule>()
+        for (child in saveFilesNode.children) {
+            val platforms = child["platforms"]
+            if (platforms !== KeyValue.INVALID && platforms.children.isNotEmpty()) {
+                val hasWindows = platforms.children.any {
+                    val v = it.asString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    v == "windows" || v == "all"
+                }
+                if (!hasWindows) continue
+            }
+            val rootName = child["root"].asString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val path = child["path"].asString()?.trim().orEmpty()
+            val pattern = child["pattern"].asString()?.trim()?.takeIf { it.isNotEmpty() }
+            val recursive = child["recursive"].asBoolean(false)
+            out += SteamSaveFileRule(root = rootName, path = path, pattern = pattern, recursive = recursive)
+        }
+        return out
+    }
+
+    private const val COMMON_REDIST_APP_ID = 228980
 
     /** Extracts referenced parent app IDs from `depotfromapp` entries for cycle-safe resolution. */
     fun collectDepotFromApps(depotsNode: KeyValue): Set<Int> {

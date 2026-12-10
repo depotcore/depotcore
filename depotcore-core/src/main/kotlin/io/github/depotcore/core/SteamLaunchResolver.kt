@@ -141,15 +141,21 @@ object SteamLaunchResolver {
         }
 
         val matched = ArrayList<SteamLaunchTarget>()
-        val seenExe = HashSet<String>()
+        val seenTarget = HashSet<Triple<String, String, List<String>>>()
         for (entry in launchEntries) {
             val actualExe = fileByLower[entry.exeRelPath.lowercase(Locale.ROOT)] ?: continue
             if (!actualExe.endsWith(".exe", ignoreCase = true)) continue
-            if (!seenExe.add(actualExe.lowercase(Locale.ROOT))) continue
 
             val resolvedDir = entry.workingDirRel
                 ?.takeIf { it.isNotBlank() }
                 ?.let { dirByLower[it.lowercase(Locale.ROOT)] }
+
+            val key = Triple(
+                actualExe.lowercase(Locale.ROOT),
+                resolvedDir?.lowercase(Locale.ROOT).orEmpty(),
+                entry.args,
+            )
+            if (!seenTarget.add(key)) continue
 
             matched += SteamLaunchTarget(
                 exeRelPath = actualExe,

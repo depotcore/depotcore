@@ -54,6 +54,8 @@ class SteamCatalogRepository(
     private val knownGames = LinkedHashMap<Int, SteamGameRecord>()
     private val parsedLanguageByApp = HashMap<Int, String>()
     private val gameFetchedAtMs = HashMap<Int, Long>()
+    private var steamPlayCompatByApp: Map<Int, SteamPlayCompatRule> = emptyMap()
+    private var steamPlayCompatFetchedAtMs: Long = 0L
 
     fun invalidate(clearDiskPicsCache: Boolean = false) = synchronized(lock) {
         lastSyncAccount = null
@@ -68,7 +70,28 @@ class SteamCatalogRepository(
         knownGames.clear()
         parsedLanguageByApp.clear()
         gameFetchedAtMs.clear()
+        steamPlayCompatByApp = emptyMap()
+        steamPlayCompatFetchedAtMs = 0L
         if (clearDiskPicsCache) picsCache?.clear()
+    }
+
+    /**
+     * Memory-only lookup of Valve's `Steam Play 2.0 Manifests` (`891390`) compatibility hints for
+     * [appId]. Hydrated lazily from disk cache or during library sync; never blocks on network I/O.
+     */
+    fun getCachedSteamPlayCompat(appId: Int): SteamPlayCompatRule? {
+        synchronized(lock) {
+            if (steamPlayCompatByApp.isNotEmpty()) return steamPlayCompatByApp[appId]
+        }
+        val cached = picsCache?.get(SteamPlayCompatParser.STEAMPLAY_MANIFEST_APP_ID) ?: return null
+        val parsed = SteamPlayCompatParser.parseManifest(cached.second)
+        synchronized(lock) {
+            rawAppInfo.putIfAbsent(SteamPlayCompatParser.STEAMPLAY_MANIFEST_APP_ID, cached)
+            if (steamPlayCompatByApp.isEmpty()) {
+                steamPlayCompatByApp = parsed
+            }
+            return steamPlayCompatByApp[appId]
+        }
     }
 
     fun getLibrary(forceRefresh: Boolean, localeTag: String): List<SteamGameRecord> {
@@ -119,6 +142,10 @@ class SteamCatalogRepository(
         if (missingRefs.isNotEmpty()) {
             fetchAndCacheAppInfo(session, missingRefs)
         }
+
+        // Hydrate / refresh Valve's ownersonly Steam Play 2.0 Manifests (891390) inside the
+        // user's authenticated CM session (24h TTL, persisted in SteamPicsCache).
+        hydrateSteamPlayCompat(session)
 
         return synchronized(lock) {
             ownedHintsByApp = hints
@@ -393,6 +420,28 @@ class SteamCatalogRepository(
         return Triple(hints, allOwnedApps, pkgDepots)
     }
 
+    private fun hydrateSteamPlayCompat(session: ActiveSteamSession) {
+        val compatId = SteamPlayCompatParser.STEAMPLAY_MANIFEST_APP_ID
+        val now = System.currentTimeMillis()
+        val needsFetch = synchronized(lock) {
+            steamPlayCompatByApp.isEmpty() || (now - steamPlayCompatFetchedAtMs >= STEAMPLAY_COMPAT_TTL_MS)
+        }
+        if (!needsFetch) return
+        hydrateFromDiskCache(listOf(compatId))
+        val shouldRefreshRemote = synchronized(lock) {
+            !rawAppInfo.containsKey(compatId) || (now - steamPlayCompatFetchedAtMs >= STEAMPLAY_COMPAT_TTL_MS)
+        }
+        if (shouldRefreshRemote && !sessionManager.hasActiveDownloads()) {
+            fetchAndCacheAppInfo(session, listOf(compatId))
+        }
+        val kv = synchronized(lock) { rawAppInfo[compatId]?.second } ?: return
+        val parsed = SteamPlayCompatParser.parseManifest(kv)
+        synchronized(lock) {
+            steamPlayCompatByApp = parsed
+            steamPlayCompatFetchedAtMs = System.currentTimeMillis()
+        }
+    }
+
     private fun hydrateFromDiskCache(appIds: Collection<Int>) {
         val cache = picsCache ?: return
         val toLoad = synchronized(lock) { appIds.filter { !rawAppInfo.containsKey(it) } }
@@ -559,5 +608,6 @@ class SteamCatalogRepository(
         private const val PICS_TIMEOUT_MS = 45_000L
         private const val LIBRARY_TTL_MS = 120_000L
         private const val GAME_DETAIL_TTL_MS = 120_000L
+        private const val STEAMPLAY_COMPAT_TTL_MS = 24L * 60L * 60L * 1000L
     }
 }

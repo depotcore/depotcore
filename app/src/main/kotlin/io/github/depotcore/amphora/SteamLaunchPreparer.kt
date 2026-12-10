@@ -15,6 +15,7 @@ import io.github.depotcore.core.SteamLaunchResolver
 import io.github.depotcore.launch.offline.ColdClientLaunchPreparer
 import io.github.depotcore.steam.CredentialVault
 import io.github.depotcore.steam.SteamCatalogRepository
+import io.github.depotcore.steam.SteamPlayCompatRule
 import io.github.depotcore.steam.SteamSessionManager
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -42,7 +43,8 @@ internal class SteamLaunchPreparer(
         sessionDir: FileBroker,
     ): LaunchPlan? {
         val appId = req.sourceGameId?.toIntOrNull()?.takeIf { it > 0 } ?: return null
-        return when (prefs.mode) {
+        val compatRule = runCatching { catalog.getCachedSteamPlayCompat(appId) }.getOrNull()
+        val plan = when (prefs.mode) {
             SteamRuntimeMode.DIRECT -> null
             SteamRuntimeMode.OFFLINE_COLDCLIENT -> {
                 val cachedGame = catalog.getCachedGame(appId)
@@ -69,6 +71,38 @@ internal class SteamLaunchPreparer(
             }
             SteamRuntimeMode.ONLINE_DOCKHOST -> prepareDockhost(appId, req, runtimeDir, sessionDir)
         }
+        return if (plan != null && compatRule != null && !compatRule.isEmpty) {
+            applySteamPlayCompat(plan, compatRule, applyArgs = prefs.mode == SteamRuntimeMode.OFFLINE_COLDCLIENT)
+        } else {
+            plan
+        }
+    }
+
+    private fun applySteamPlayCompat(
+        plan: LaunchPlan,
+        rule: SteamPlayCompatRule,
+        applyArgs: Boolean,
+    ): LaunchPlan {
+        if (rule.env.isNotEmpty()) {
+            val existing = plan.env.orEmpty().filterNotNull()
+            val existingKeys = existing.mapNotNull { it.name }.toSet()
+            val merged = ArrayList(existing)
+            for ((k, v) in rule.env) {
+                if (k !in existingKeys) {
+                    merged += envVar(k, v)
+                }
+            }
+            plan.env = merged
+        }
+        if (applyArgs && rule.args.isNotEmpty()) {
+            val existingArgs = plan.args.orEmpty().filterNotNull()
+            val mergedArgs = ArrayList(existingArgs)
+            for (arg in rule.args) {
+                if (arg !in mergedArgs) mergedArgs += arg
+            }
+            plan.args = mergedArgs
+        }
+        return plan
     }
 
     private fun prepareDockhost(

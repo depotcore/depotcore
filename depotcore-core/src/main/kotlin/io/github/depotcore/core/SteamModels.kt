@@ -85,6 +85,14 @@ data class StoreItemHit(
     val windowsSupported: Boolean,
 )
 
+/** One Steam Cloud (`ufs.savefiles`) save location rule from AppInfo. */
+data class SteamSaveFileRule(
+    val root: String,
+    val path: String,
+    val pattern: String? = null,
+    val recursive: Boolean = false,
+)
+
 /** Unified Steam game representation used across library, search, feeds, and downloader. */
 data class SteamGameRecord(
     val appId: Int,
@@ -105,6 +113,10 @@ data class SteamGameRecord(
     val lastPlayedEpochSec: Long = 0L,
     val playtimeMinutes: Int = 0,
     val ownedDlcIds: Set<Int> = emptySet(),
+    /** Shared Steamworks Common Redistributables (`228980` / `sharedinstall`) depot IDs referenced by this app. */
+    val sharedRedistDepotIds: Set<Int> = emptySet(),
+    /** Windows save file locations declared in Steam AppInfo `ufs.savefiles`. */
+    val cloudSavePaths: List<SteamSaveFileRule> = emptyList(),
 ) {
     val storeUrl: String get() = "https://store.steampowered.com/app/$appId"
 
