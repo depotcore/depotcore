@@ -39,6 +39,8 @@ data class DepotDownloadPlan(
 interface SteamDepotSource {
     fun resolveDepotPlan(depot: SteamDepotSpec, branchName: String): DepotDownloadPlan
     fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec): ByteArray
+    fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec, isCancelled: () -> Boolean): ByteArray =
+        downloadChunk(plan, chunk)
     fun beginDownload() {}
     fun endDownload() {}
 }

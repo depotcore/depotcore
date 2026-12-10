@@ -22,6 +22,7 @@ import io.github.depotcore.core.SteamException
 import io.github.depotcore.core.SteamGameRecord
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Background transfer anchor (API 34+ UIDT Job in production, no-op in JVM tests). */
 interface SteamTransferAnchor {
@@ -49,12 +50,15 @@ class AmphoraInstallCoordinator(
     private val sinkFactory: (FileBroker) -> DepotFileSink = ::AmphoraBrokerSink,
     private val anchor: SteamTransferAnchor = SteamTransferAnchor.None,
 ) {
-    private data class LiveTask(val handle: DepotDownloadHandle, val bridge: CallbackBridge)
+    private class LiveTask(val bridge: CallbackBridge, @Volatile var handle: DepotDownloadHandle? = null)
 
     private val tasks = ConcurrentHashMap<Pair<Int, String>, LiveTask>()
+    private val keyLocks = ConcurrentHashMap<Pair<Int, String>, Any>()
+
+    private fun keyLock(key: Pair<Int, String>): Any = keyLocks.computeIfAbsent(key) { Any() }
 
     fun isRunning(installId: String): Boolean =
-        tasks.values.any { it.handle.taskId == installId && !it.handle.isTerminal() }
+        tasks.entries.any { (key, task) -> key.second == installId && task.handle?.isTerminal() != true }
 
     /** Looks up the persisted binary architecture recorded for a completed install of `(callerUid, appId)`. */
     fun findInstalledBinaryArch(callerUid: Int, appId: Int, exeRelPath: String? = null): SteamBinaryArch? =
@@ -89,92 +93,104 @@ class AmphoraInstallCoordinator(
             bytesTotal = branch.sizeBytes,
             ownedDlcIds = game.ownedDlcIds,
         )
-        store.put(initial)
-        launchLiveTask(callerUid to installId, initial, game, branch, sink, cb)
+        val key = callerUid to installId
+        synchronized(keyLock(key)) {
+            store.put(initial)
+            launchLiveTaskLocked(key, initial, game, branch, sink, cb)
+        }
         return installId
     }
 
     fun attach(callerUid: Int, installId: String, sink: FileBroker, cb: InstallCallback) {
         val key = callerUid to installId
-        val live = tasks[key]
-        if (live != null) {
-            live.bridge.reattach(cb, live.handle)
-            live.handle.reattach(sinkFactory(sink), live.bridge)
-            return
-        }
-
-        val persisted = store.get(callerUid, installId)
-            ?: throw PluginException(pluginError(PluginError.CODE_NOT_FOUND, message(PluginError.CODE_NOT_FOUND)))
-
-        if (persisted.isTerminal) {
-            if (persisted.bytesDone > 0L || persisted.filesDone > 0) {
-                cb.onProgress(
-                    InstallProgress().apply {
-                        this.installId = persisted.installId
-                        bytesDone = persisted.bytesDone
-                        bytesTotal = persisted.bytesTotal
-                        filesDone = persisted.filesDone
-                        filesTotal = persisted.filesTotal
-                        speedBps = 0L
-                        etaSeconds = -1
-                    },
-                )
+        synchronized(keyLock(key)) {
+            val live = tasks[key]
+            val handle = live?.handle
+            if (live != null && handle != null && !handle.isTerminal()) {
+                live.bridge.reattach(cb, handle)
+                handle.reattach(sinkFactory(sink), live.bridge)
+                return
             }
-            cb.onState(persisted.toInstallState())
-            return
-        }
+            if (live != null && handle != null && handle.isTerminal()) {
+                tasks.remove(key, live)
+            }
 
-        val game = gameLookup(persisted.appId, persisted.locale)
-        val branch = game?.branches?.firstOrNull { it.name == persisted.variantId }
-            ?: game?.defaultBranch
-        if (game == null || branch == null) {
-            val failed = persisted.copy(
-                status = InstallState.STATUS_FAILED,
-                errorCode = PluginError.CODE_NOT_FOUND,
-                errorUserMessage = message(PluginError.CODE_NOT_FOUND),
-                errorRetryable = true,
-            )
-            store.put(failed)
-            cb.onState(failed.toInstallState())
-            return
-        }
+            val persisted = store.get(callerUid, installId)
+                ?: throw PluginException(pluginError(PluginError.CODE_NOT_FOUND, message(PluginError.CODE_NOT_FOUND)))
 
-        launchLiveTask(key, persisted, game, branch, sink, cb)
+            if (persisted.isTerminal) {
+                if (persisted.bytesDone > 0L || persisted.filesDone > 0) {
+                    cb.onProgress(
+                        InstallProgress().apply {
+                            this.installId = persisted.installId
+                            bytesDone = persisted.bytesDone
+                            bytesTotal = persisted.bytesTotal
+                            filesDone = persisted.filesDone
+                            filesTotal = persisted.filesTotal
+                            speedBps = 0L
+                            etaSeconds = -1
+                        },
+                    )
+                }
+                cb.onState(persisted.toInstallState())
+                return
+            }
+
+            val game = gameLookup(persisted.appId, persisted.locale)
+            val branch = game?.branches?.firstOrNull { it.name == persisted.variantId }
+                ?: game?.defaultBranch
+            if (game == null || branch == null) {
+                val failed = persisted.copy(
+                    status = InstallState.STATUS_FAILED,
+                    errorCode = PluginError.CODE_NOT_FOUND,
+                    errorUserMessage = message(PluginError.CODE_NOT_FOUND),
+                    errorRetryable = true,
+                )
+                store.put(failed)
+                cb.onState(failed.toInstallState())
+                return
+            }
+
+            launchLiveTaskLocked(key, persisted, game, branch, sink, cb)
+        }
     }
 
     fun control(callerUid: Int, installId: String, action: Int) {
         val key = callerUid to installId
-        val live = tasks[key]
-        if (live != null) {
+        synchronized(keyLock(key)) {
+            val live = tasks[key]
+            if (live != null) {
+                when (action) {
+                    InstallAction.PAUSE -> live.handle?.pause()
+                    InstallAction.RESUME -> live.handle?.resume()
+                    InstallAction.CANCEL -> live.handle?.cancel()
+                    InstallAction.FORGET -> {
+                        live.bridge.markForgotten()
+                        live.handle?.cancel()
+                        tasks.remove(key, live)
+                        store.remove(callerUid, installId)
+                        anchor.stop(installId)
+                    }
+                }
+                return
+            }
+
+            val persisted = store.get(callerUid, installId)
+                ?: throw PluginException(pluginError(PluginError.CODE_NOT_FOUND, message(PluginError.CODE_NOT_FOUND)))
             when (action) {
-                InstallAction.PAUSE -> live.handle.pause()
-                InstallAction.RESUME -> live.handle.resume()
-                InstallAction.CANCEL -> live.handle.cancel()
                 InstallAction.FORGET -> {
-                    live.handle.cancel()
-                    tasks.remove(key)
                     store.remove(callerUid, installId)
                     anchor.stop(installId)
                 }
-            }
-            return
-        }
-
-        val persisted = store.get(callerUid, installId)
-            ?: throw PluginException(pluginError(PluginError.CODE_NOT_FOUND, message(PluginError.CODE_NOT_FOUND)))
-        when (action) {
-            InstallAction.FORGET -> {
-                store.remove(callerUid, installId)
-                anchor.stop(installId)
-            }
-            InstallAction.CANCEL -> {
-                if (!persisted.isTerminal) {
-                    store.put(persisted.copy(status = InstallState.STATUS_CANCELLED))
+                InstallAction.CANCEL -> {
+                    if (!persisted.isTerminal) {
+                        store.put(persisted.copy(status = InstallState.STATUS_CANCELLED))
+                    }
+                    store.clearChunkState(installId)
+                    anchor.stop(installId)
                 }
-                store.clearChunkState(installId)
-                anchor.stop(installId)
+                InstallAction.PAUSE, InstallAction.RESUME -> Unit
             }
-            InstallAction.PAUSE, InstallAction.RESUME -> Unit
         }
     }
 
@@ -182,7 +198,7 @@ class AmphoraInstallCoordinator(
         tasks[callerUid to installId]?.handle?.markSinkDisconnected()
     }
 
-    private fun launchLiveTask(
+    private fun launchLiveTaskLocked(
         key: Pair<Int, String>,
         initial: StoredSteamInstall,
         game: SteamGameRecord,
@@ -190,37 +206,60 @@ class AmphoraInstallCoordinator(
         sink: FileBroker,
         cb: InstallCallback,
     ) {
-        val bridge = CallbackBridge(initial, cb)
-        anchor.start(initial.installId, game.title, branch.sizeBytes, initial.allowMetered)
+        val bridge = CallbackBridge(key, initial, cb)
+        val live = LiveTask(bridge)
+        bridge.owner = live
+        // Register tasks[key] BEFORE starting anchor or downloader so UIDT isRunning() sees it
+        // immediately and fast completions can cleanly remove tasks[key].
+        tasks[key] = live
         val previousFilesByDepot = if (initial.installedToken != null || initial.verify) {
             store.loadInstalledFilesByDepot(initial.callerUid, initial.appId)
         } else {
             emptyMap()
         }
-        val handle = downloader.start(
-            taskId = initial.installId,
-            game = game,
-            branch = branch,
-            sink = sinkFactory(sink),
-            listener = bridge,
-            installedToken = initial.installedToken,
-            verify = initial.verify,
-            initialBytesTotal = branch.sizeBytes,
-            previousFilesByDepot = previousFilesByDepot,
-        )
-        tasks[key] = LiveTask(handle, bridge)
+        val handle = try {
+            downloader.start(
+                taskId = initial.installId,
+                game = game,
+                branch = branch,
+                sink = sinkFactory(sink),
+                listener = bridge,
+                installedToken = initial.installedToken,
+                verify = initial.verify,
+                initialBytesTotal = branch.sizeBytes,
+                previousFilesByDepot = previousFilesByDepot,
+            )
+        } catch (t: Throwable) {
+            tasks.remove(key, live)
+            throw t
+        }
+        live.handle = handle
+        anchor.start(initial.installId, game.title, branch.sizeBytes, initial.allowMetered)
     }
 
-    private inner class CallbackBridge(initial: StoredSteamInstall, initialCb: InstallCallback) :
-        DepotDownloadListener {
+    private inner class CallbackBridge(
+        private val key: Pair<Int, String>,
+        initial: StoredSteamInstall,
+        initialCb: InstallCallback,
+    ) : DepotDownloadListener {
         private val lock = Any()
+        private val forgotten = AtomicBoolean(false)
         private var record: StoredSteamInstall = initial
         private var callback: InstallCallback = initialCb
+
+        @Volatile var owner: LiveTask? = null
+
+        fun markForgotten() {
+            synchronized(lock) {
+                forgotten.set(true)
+            }
+        }
 
         fun reattach(newCb: InstallCallback, handle: DepotDownloadHandle) {
             val snap: StoredSteamInstall
             val prog = handle.currentProgress()
             synchronized(lock) {
+                if (forgotten.get()) return
                 callback = newCb
                 snap = record
             }
@@ -235,6 +274,7 @@ class AmphoraInstallCoordinator(
             val snap: StoredSteamInstall
             val cb: InstallCallback
             synchronized(lock) {
+                if (forgotten.get()) return
                 record = record.copy(status = mapped)
                 if (mapped == InstallState.STATUS_QUEUED ||
                     mapped == InstallState.STATUS_RUNNING ||
@@ -254,6 +294,7 @@ class AmphoraInstallCoordinator(
             val cb: InstallCallback
             val id: String
             synchronized(lock) {
+                if (forgotten.get()) return
                 record = record.copy(
                     bytesDone = progress.bytesDone,
                     bytesTotal = progress.bytesTotal,
@@ -270,6 +311,10 @@ class AmphoraInstallCoordinator(
             val snap: StoredSteamInstall
             val cb: InstallCallback
             synchronized(lock) {
+                if (forgotten.get()) {
+                    cleanupTask()
+                    return
+                }
                 record = record.copy(
                     status = InstallState.STATUS_DONE,
                     bytesDone = record.bytesTotal,
@@ -297,6 +342,7 @@ class AmphoraInstallCoordinator(
                 snap = record
                 cb = callback
             }
+            cleanupTask()
             anchor.stop(snap.installId)
             cb.onState(snap.toInstallState())
         }
@@ -306,6 +352,10 @@ class AmphoraInstallCoordinator(
             val snap: StoredSteamInstall
             val cb: InstallCallback
             synchronized(lock) {
+                if (forgotten.get()) {
+                    cleanupTask()
+                    return
+                }
                 record = record.copy(
                     status = InstallState.STATUS_FAILED,
                     errorCode = err.code,
@@ -317,6 +367,7 @@ class AmphoraInstallCoordinator(
                 snap = record
                 cb = callback
             }
+            cleanupTask()
             anchor.stop(snap.installId)
             cb.onState(snap.toInstallState())
         }
@@ -325,13 +376,22 @@ class AmphoraInstallCoordinator(
             val snap: StoredSteamInstall
             val cb: InstallCallback
             synchronized(lock) {
+                if (forgotten.get()) {
+                    cleanupTask()
+                    return
+                }
                 record = record.copy(status = InstallState.STATUS_CANCELLED)
                 store.put(record)
                 snap = record
                 cb = callback
             }
+            cleanupTask()
             anchor.stop(snap.installId)
             cb.onState(snap.toInstallState())
+        }
+
+        private fun cleanupTask() {
+            owner?.let { tasks.remove(key, it) }
         }
     }
 }

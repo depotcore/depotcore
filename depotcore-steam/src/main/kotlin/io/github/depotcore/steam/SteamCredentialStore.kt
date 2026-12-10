@@ -2,11 +2,20 @@ package io.github.depotcore.steam
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
+import org.json.JSONException
 import org.json.JSONObject
+import java.security.InvalidAlgorithmParameterException
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -51,8 +60,13 @@ class AndroidKeystoreCredentialVault(
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
             val plain = cipher.doFinal(Base64.decode(encoded, Base64.NO_WRAP))
             parseJson(String(plain, Charsets.UTF_8))
-        } catch (_: Exception) {
-            clear()
+        } catch (e: Exception) {
+            if (isPermanentVaultError(e)) {
+                Log.w(TAG, "Credential vault permanently invalidated/corrupted; clearing (${e.javaClass.simpleName})")
+                clear()
+            } else {
+                Log.w(TAG, "Transient keystore error loading credentials; keeping vault intact", e)
+            }
             null
         }
     }
@@ -109,6 +123,7 @@ class AndroidKeystoreCredentialVault(
     }
 
     companion object {
+        private const val TAG = "SteamCredentialVault"
         const val DEFAULT_PREFS_NAME = "steam_credentials_v1"
         const val DEFAULT_KEY_ALIAS = "depotcore_steam_vault_aes256_gcm"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -117,6 +132,31 @@ class AndroidKeystoreCredentialVault(
         private const val KEY_PAYLOAD = "payload"
         private const val KEY_IV = "iv"
         private const val KEY_DISPLAY_NAME = "display_name"
+
+        /**
+         * Returns true only when decryption failed due to permanent key invalidation, authentication
+         * tag mismatch, or corrupt persisted data. Transient AndroidKeyStore daemon / binder errors
+         * return false so stored credentials are not wiped on a temporary glitch.
+         */
+        internal fun isPermanentVaultError(t: Throwable): Boolean {
+            var cur: Throwable? = t
+            while (cur != null) {
+                when (cur) {
+                    is AEADBadTagException,
+                    is BadPaddingException,
+                    is IllegalBlockSizeException,
+                    is KeyPermanentlyInvalidatedException,
+                    is UnrecoverableKeyException,
+                    is InvalidKeyException,
+                    is InvalidAlgorithmParameterException,
+                    is IllegalArgumentException,
+                    is JSONException,
+                    -> return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
 
         internal fun toJson(c: SteamCredentials): String = JSONObject().apply {
             put("accountName", c.accountName)

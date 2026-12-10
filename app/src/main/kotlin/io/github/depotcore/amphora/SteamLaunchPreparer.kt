@@ -78,11 +78,7 @@ internal class SteamLaunchPreparer(
         }
     }
 
-    private fun applySteamPlayCompat(
-        plan: LaunchPlan,
-        rule: SteamPlayCompatRule,
-        applyArgs: Boolean,
-    ): LaunchPlan {
+    private fun applySteamPlayCompat(plan: LaunchPlan, rule: SteamPlayCompatRule, applyArgs: Boolean): LaunchPlan {
         if (rule.env.isNotEmpty()) {
             val existing = plan.env.orEmpty().filterNotNull()
             val existingKeys = existing.mapNotNull { it.name }.toSet()

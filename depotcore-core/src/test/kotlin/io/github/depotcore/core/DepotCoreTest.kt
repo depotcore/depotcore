@@ -639,6 +639,81 @@ class DepotCoreTest {
         return buf.array()
     }
 
+    @Test
+    fun concurrentPauseAndResumePreservesRunningBaseStatusAndCancelsInFlightChunks() {
+        val bigFile = ByteArray(16 * 1024) { (it * 31).toByte() }
+        val exeBytes = ByteArray(128) { 0x4D }
+        val bundle = buildMockDepotPlan(
+            depotId = 9001,
+            appId = 9000,
+            manifestGid = 1L,
+            files = mapOf("big.bin" to bigFile, "Game.exe" to exeBytes),
+            chunkSize = 1024,
+        )
+        val firstChunkStarted = CountDownLatch(4)
+        val gate = CountDownLatch(1)
+        val source = object : SteamDepotSource {
+            override fun resolveDepotPlan(depot: SteamDepotSpec, branchName: String) = bundle.plan
+
+            override fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec) =
+                downloadChunk(plan, chunk) { false }
+
+            override fun downloadChunk(
+                plan: DepotDownloadPlan,
+                chunk: DepotChunkSpec,
+                isCancelled: () -> Boolean,
+            ): ByteArray {
+                firstChunkStarted.countDown()
+                gate.await(5, TimeUnit.SECONDS)
+                if (isCancelled()) throw java.util.concurrent.CancellationException("cancelled")
+                val hex = SteamChunkCodec.hex(chunk.chunkIdSha1)
+                return bundle.chunksByHex.getValue(hex).copyOf()
+            }
+        }
+        val dir = tmp.newFolder("pause-resume")
+        val taskExec = Executors.newSingleThreadExecutor()
+        val chunkExec = Executors.newFixedThreadPool(4)
+        try {
+            val downloader = SteamDepotDownloader(
+                taskExecutor = taskExec,
+                chunkExecutor = chunkExec,
+                depotSource = source,
+                checkpointStore = FileChunkCheckpointStore(tmp.newFolder("pause-checkpoints")),
+                maxConcurrentChunks = 4,
+            )
+            val branch = SteamBranchSpec(
+                name = "public",
+                buildId = "1",
+                isDefault = true,
+                depots = listOf(SteamDepotSpec(9001, 9000, 1L, bundle.plan.totalUncompressedSize, 0L)),
+            )
+            val game = mockGame(9000, "PauseTest", branch, "Game.exe", null)
+            val listener = RecordingListener()
+            val handle = downloader.start("t-pause", game, branch, LocalDirectoryFileSink(dir), listener)
+
+            assertTrue(firstChunkStarted.await(5, TimeUnit.SECONDS))
+            handle.pause()
+            assertEquals(DepotDownloadStatus.PAUSED, handle.currentStatus())
+            gate.countDown()
+            // Resume after concurrent workers hit checkpoint() under pause.
+            Thread.sleep(50)
+            handle.resume()
+            assertEquals(DepotDownloadStatus.RUNNING, handle.currentStatus())
+
+            listener.awaitResult()
+            assertEquals(DepotDownloadStatus.DONE, handle.currentStatus())
+            assertEquals(
+                "PAUSED must not be re-emitted after resume",
+                DepotDownloadStatus.RUNNING,
+                listener.statuses.last(),
+            )
+        } finally {
+            gate.countDown()
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
     private fun buildZipFrame(plain: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zos ->

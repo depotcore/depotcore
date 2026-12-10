@@ -367,6 +367,93 @@ class SteamPluginTest {
         }
     }
 
+    @Test
+    fun coordinatorForgetPreventsGhostResurrectionAndRegistersTaskBeforeAnchor() {
+        val payload = ByteArray(8 * 1024) { (it * 13).toByte() }
+        val bundle = buildMockDepotPlan(
+            depotId = 7001,
+            appId = 7000,
+            manifestGid = 1L,
+            files = mapOf("Game.exe" to payload),
+            chunkSize = 2048,
+        )
+        val chunkEntered = CountDownLatch(1)
+        val releaseChunk = CountDownLatch(1)
+        val source = object : SteamDepotSource {
+            override fun resolveDepotPlan(depot: SteamDepotSpec, branchName: String) = bundle.plan
+
+            override fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec) =
+                downloadChunk(plan, chunk) { false }
+
+            override fun downloadChunk(
+                plan: DepotDownloadPlan,
+                chunk: DepotChunkSpec,
+                isCancelled: () -> Boolean,
+            ): ByteArray {
+                chunkEntered.countDown()
+                releaseChunk.await(5, TimeUnit.SECONDS)
+                if (isCancelled()) throw java.util.concurrent.CancellationException("forgotten")
+                val hex = SteamChunkCodec.hex(chunk.chunkIdSha1)
+                return bundle.chunksByHex.getValue(hex).copyOf()
+            }
+        }
+
+        val store = SteamInstallStore(File(tmp.newFolder("forget-store"), "installs.json"))
+        val taskExec = Executors.newSingleThreadExecutor()
+        val chunkExec = Executors.newFixedThreadPool(2)
+        val runningAtAnchorStart = AtomicBoolean(false)
+        lateinit var coordinator: AmphoraInstallCoordinator
+        val anchor = object : SteamTransferAnchor {
+            override fun start(installId: String, title: String, estimatedBytes: Long, allowMetered: Boolean) {
+                runningAtAnchorStart.set(coordinator.isRunning(installId))
+            }
+
+            override fun stop(installId: String) = Unit
+        }
+
+        val branch = SteamBranchSpec(
+            name = "public",
+            buildId = "1",
+            isDefault = true,
+            depots = listOf(SteamDepotSpec(7001, 7000, 1L, bundle.plan.totalUncompressedSize, 0L)),
+        )
+        val game = mockGame(7000, "ForgetTest", branch, "Game.exe", null)
+
+        try {
+            val downloader = SteamDepotDownloader(taskExec, chunkExec, source, store, maxConcurrentChunks = 2)
+            coordinator = AmphoraInstallCoordinator(
+                downloader = downloader,
+                store = store,
+                gameLookup = { _, _ -> game },
+                message = { "err-$it" },
+                sinkFactory = ::localSinkAdapter,
+                anchor = anchor,
+            )
+
+            val broker = LocalBroker(tmp.newFolder("forget-game"))
+            val cb = RecordingCallback()
+            val req = InstallRequest().apply {
+                sourceGameId = "7000"
+                variantId = "public"
+                locale = "en-US"
+            }
+            val installId = coordinator.start(500, game, branch, req, FileBroker(broker), cb.callback)
+            assertTrue("tasks[key] must be registered before anchor.start()", runningAtAnchorStart.get())
+            assertTrue(chunkEntered.await(5, TimeUnit.SECONDS))
+
+            coordinator.control(500, installId, InstallAction.FORGET)
+            releaseChunk.countDown()
+            // Wait briefly for cancelled worker thread to unwind and invoke onCancelled().
+            Thread.sleep(150)
+            assertNull("FORGET must not be resurrected by late onCancelled()", store.get(500, installId))
+            assertFalse("LiveTask must be removed after FORGET", coordinator.isRunning(installId))
+        } finally {
+            releaseChunk.countDown()
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
     // --- Fixtures ---
 
     private data class MockDepotBundle(val plan: DepotDownloadPlan, val chunksByHex: Map<String, ByteArray>)

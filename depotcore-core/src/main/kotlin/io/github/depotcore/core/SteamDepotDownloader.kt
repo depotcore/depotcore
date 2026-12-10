@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -105,6 +106,10 @@ class SteamDepotDownloader(
 
         @Volatile private var status = DepotDownloadStatus.QUEUED
 
+        // Single authoritative base phase (QUEUED / RUNNING / VERIFYING); pause/sink-wait overlay it
+        // so concurrent checkpoint() threads can never save PAUSED/WAITING_SINK as a resume target.
+        @Volatile private var baseStatus = DepotDownloadStatus.QUEUED
+
         @Volatile private var paused = false
 
         @Volatile private var cancelled = false
@@ -145,18 +150,30 @@ class SteamDepotDownloader(
             )
         }
 
-        override fun pause() = lock.withLock {
-            if (!terminal && !cancelled) {
-                paused = true
-                changed.signalAll()
+        override fun pause() {
+            val transition = lock.withLock {
+                if (!terminal && !cancelled) {
+                    paused = true
+                    changed.signalAll()
+                    computeStatusTransitionLocked()
+                } else {
+                    null
+                }
             }
+            notifyTransition(transition)
         }
 
-        override fun resume() = lock.withLock {
-            if (!terminal && !cancelled) {
-                paused = false
-                changed.signalAll()
+        override fun resume() {
+            val transition = lock.withLock {
+                if (!terminal && !cancelled) {
+                    paused = false
+                    changed.signalAll()
+                    computeStatusTransitionLocked()
+                } else {
+                    null
+                }
             }
+            notifyTransition(transition)
         }
 
         override fun cancel() = lock.withLock {
@@ -166,26 +183,34 @@ class SteamDepotDownloader(
             changed.signalAll()
         }
 
-        override fun markSinkDisconnected() = lock.withLock {
-            if (!terminal && !cancelled) {
-                sinkGone = true
-                changed.signalAll()
+        override fun markSinkDisconnected() {
+            val transition = lock.withLock {
+                if (!terminal && !cancelled) {
+                    sinkGone = true
+                    changed.signalAll()
+                    computeStatusTransitionLocked()
+                } else {
+                    null
+                }
             }
+            notifyTransition(transition)
         }
 
         override fun reattach(newSink: DepotFileSink, newListener: DepotDownloadListener) {
-            lock.withLock {
+            val transition = lock.withLock {
                 sink = newSink
                 listener = newListener
                 sinkGone = false
                 changed.signalAll()
+                computeStatusTransitionLocked()
             }
+            notifyTransition(transition)
         }
 
         fun run() {
             depotSource.beginDownload()
             try {
-                reportStatus(DepotDownloadStatus.QUEUED)
+                setBaseStatus(DepotDownloadStatus.QUEUED)
                 checkpoint()
 
                 // Fast convergent path: same buildToken and not verifying, and primary exe already exists.
@@ -210,7 +235,7 @@ class SteamDepotDownloader(
                 }
 
                 val initialStatus = if (verify) DepotDownloadStatus.VERIFYING else DepotDownloadStatus.RUNNING
-                reportStatus(initialStatus)
+                setBaseStatus(initialStatus)
 
                 val installedManifests = SteamLaunchResolver.parseInstalledManifests(installedToken)
                 val depotsToProcess = branch.depots.filter { depot ->
@@ -370,7 +395,7 @@ class SteamDepotDownloader(
                                     awaitOne(inFlight.removeFirst())
                                 }
                             } catch (e: Throwable) {
-                                inFlight.forEach { it.cancel(true) }
+                                cancelAndDrain(inFlight)
                                 throw e
                             }
                         }
@@ -379,7 +404,7 @@ class SteamDepotDownloader(
                             awaitOne(pendingVerifies.removeFirst())
                         }
                     } catch (e: Throwable) {
-                        pendingVerifies.forEach { it.cancel(true) }
+                        cancelAndDrain(pendingVerifies)
                         throw e
                     }
                 }
@@ -489,7 +514,9 @@ class SteamDepotDownloader(
             if (filePlan.chunks.size == 1) {
                 val chunk = filePlan.chunks[0]
                 checkpoint()
-                val decoded = depotSource.downloadChunk(plan, chunk)
+                val decoded = depotSource.downloadChunk(plan, chunk) {
+                    cancelled || Thread.currentThread().isInterrupted
+                }
                 checkpoint()
                 val inMemoryShaMatches = chunk.offset == 0L &&
                     decoded.size.toLong() == filePlan.totalSize &&
@@ -620,7 +647,7 @@ class SteamDepotDownloader(
                             }
                         } catch (e: Throwable) {
                             firstError = e
-                            inFlight.forEach { it.cancel(true) }
+                            cancelAndDrain(inFlight)
                             throw e
                         }
                     }
@@ -763,13 +790,22 @@ class SteamDepotDownloader(
             chunk: DepotChunkSpec,
         ) {
             checkpoint()
-            val decoded = depotSource.downloadChunk(plan, chunk)
+            val decoded = depotSource.downloadChunk(plan, chunk) { cancelled || Thread.currentThread().isInterrupted }
             checkpoint()
             writeSemaphore.acquire()
             try {
                 writeSession.writeAt(chunk.offset, decoded)
             } finally {
                 writeSemaphore.release()
+            }
+        }
+
+        private fun cancelAndDrain(futures: Iterable<Future<Unit>>) {
+            futures.forEach { it.cancel(true) }
+            // Drain cancelled workers before finally closes writeSession/readSession so no worker
+            // writes to a closed descriptor; workers honor isCancelled and exit promptly.
+            for (f in futures) {
+                runCatching { f.get(WORKER_DRAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
             }
         }
 
@@ -790,27 +826,24 @@ class SteamDepotDownloader(
         }
 
         private fun checkpoint() {
-            lock.withLock {
-                if (cancelled) throw CancellationException("Download cancelled")
-                if (sinkGone && !cancelled) {
-                    val resumeTo = status
-                    reportStatusLocked(DepotDownloadStatus.WAITING_SINK)
-                    while (sinkGone && !cancelled) {
-                        changed.await()
-                    }
+            var waited = false
+            while (true) {
+                var done = false
+                val transition = lock.withLock {
                     if (cancelled) throw CancellationException("Download cancelled")
-                    resetSpeedWindow()
-                    reportStatusLocked(resumeTo)
+                    if (!sinkGone && !paused) {
+                        if (waited) resetSpeedWindow()
+                        done = true
+                    }
+                    computeStatusTransitionLocked()
                 }
-                if (paused && !cancelled) {
-                    val resumeTo = status
-                    reportStatusLocked(DepotDownloadStatus.PAUSED)
-                    while (paused && !cancelled) {
-                        changed.await()
-                    }
+                notifyTransition(transition)
+                if (done) return
+                lock.withLock {
                     if (cancelled) throw CancellationException("Download cancelled")
-                    resetSpeedWindow()
-                    reportStatusLocked(resumeTo)
+                    if (!sinkGone && !paused) return@withLock
+                    waited = true
+                    changed.await()
                 }
             }
         }
@@ -827,18 +860,13 @@ class SteamDepotDownloader(
         }
 
         private fun awaitSinkReconnect() {
-            lock.withLock {
+            val entered = lock.withLock {
                 if (cancelled) throw CancellationException("Download cancelled")
-                val resumeTo = status
                 sinkGone = true
-                reportStatusLocked(DepotDownloadStatus.WAITING_SINK)
-                while (sinkGone && !cancelled) {
-                    changed.await()
-                }
-                if (cancelled) throw CancellationException("Download cancelled")
-                resetSpeedWindow()
-                reportStatusLocked(resumeTo)
+                computeStatusTransitionLocked()
             }
+            notifyTransition(entered)
+            checkpoint()
         }
 
         private fun resetSpeedWindow() {
@@ -948,13 +976,33 @@ class SteamDepotDownloader(
             l.onFailed(err)
         }
 
-        private fun reportStatus(next: DepotDownloadStatus) = lock.withLock {
-            reportStatusLocked(next)
+        private fun setBaseStatus(next: DepotDownloadStatus) {
+            val transition = lock.withLock {
+                baseStatus = next
+                computeStatusTransitionLocked(forceEmit = (next == DepotDownloadStatus.QUEUED))
+            }
+            notifyTransition(transition)
         }
 
-        private fun reportStatusLocked(next: DepotDownloadStatus) {
-            status = next
-            listener.onStatus(next)
+        private fun computeStatusTransitionLocked(
+            forceEmit: Boolean = false,
+        ): Pair<DepotDownloadStatus, DepotDownloadListener>? {
+            if (terminal) return null
+            val desired = when {
+                cancelled -> DepotDownloadStatus.CANCELLED
+                sinkGone -> DepotDownloadStatus.WAITING_SINK
+                paused -> DepotDownloadStatus.PAUSED
+                else -> baseStatus
+            }
+            if (!forceEmit && desired == status) return null
+            status = desired
+            return desired to listener
+        }
+
+        private fun notifyTransition(transition: Pair<DepotDownloadStatus, DepotDownloadListener>?) {
+            if (transition != null) {
+                transition.second.onStatus(transition.first)
+            }
         }
     }
 
@@ -973,6 +1021,7 @@ class SteamDepotDownloader(
         private const val CHUNK_CHECKPOINT_MS = 4_000L
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
         private const val SPEED_WINDOW_MS = 4_000L
+        private const val WORKER_DRAIN_TIMEOUT_MS = 3_000L
 
         /**
          * Merges files and directories across multiple depots using case-insensitive Windows semantics:

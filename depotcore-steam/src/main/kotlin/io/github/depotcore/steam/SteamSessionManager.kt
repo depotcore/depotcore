@@ -42,6 +42,7 @@ import java.io.File
 import java.util.EnumSet
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -81,16 +82,34 @@ class SteamSessionManager(
     private val deviceNamePrefix: String = "DepotCore",
 ) {
     private val stateLock = Any()
-    private val callbackExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "steam-cb-dispatch").apply { isDaemon = true }
+    private val authThreadSeq = AtomicInteger(0)
+
+    // Dedicated pool for interactive QR / credentials auth so blocking poll waits never stall
+    // switching between QR and password login or refreshing a QR challenge.
+    private val authExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "steam-auth-${authThreadSeq.incrementAndGet()}").apply { isDaemon = true }
     }
+
+    // Single shared OkHttpClient across reconnects to avoid leaking Dispatchers and ConnectionPools.
+    private val sharedHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            },
+        )
+        .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
 
     private var client: SteamClient? = null
     private var callbackManager: CallbackManager? = null
     private var sharedCdnClient: CdnClient? = null
     private var pumpThread: Thread? = null
+    private var pumpFlag: AtomicBoolean? = null
     private val subscriptions = ArrayList<Closeable>()
-    private val pumpRunning = AtomicBoolean(false)
 
     @Volatile private var connected = false
 
@@ -205,10 +224,20 @@ class SteamSessionManager(
                         vault.save(creds.copy(steamId64 = steamId, cellId = if (cell > 0) cell else creds.cellId))
                     }
                 }
-                val cdn = synchronized(stateLock) { sharedCdnClient }
-                    ?: throw SteamException(SteamErrorCode.NETWORK, "CDN client unavailable", retryable = true)
+                val (currentClient, cdn) = synchronized(stateLock) {
+                    val cur = client
+                    val curCdn = sharedCdnClient
+                    if (cur === c && connected && loggedIn && curCdn != null) cur to curCdn else null to null
+                }
+                if (currentClient == null || cdn == null) {
+                    throw SteamException(
+                        SteamErrorCode.NETWORK,
+                        "Steam session disconnected before logon completed",
+                        retryable = true,
+                    )
+                }
                 val latestCreds = vault.load() ?: creds
-                return buildSessionSnapshot(c, cdn, latestCreds)
+                return buildSessionSnapshot(currentClient, cdn, latestCreds)
             }
 
             EResult.Expired,
@@ -278,27 +307,40 @@ class SteamSessionManager(
     fun startQrAuth(onChallengeUrl: (String) -> Unit, onError: (Throwable) -> Unit): ActiveQrLogin {
         val cancelled = AtomicBoolean(false)
         val resultFuture = CompletableFuture<SteamCredentials>()
-        callbackExecutor.execute {
+        val activeStepFuture = AtomicReference<CompletableFuture<*>?>(null)
+        val submittedTask: Future<*> = authExecutor.submit {
             try {
-                if (cancelled.get()) return@execute
+                if (cancelled.get()) return@submit
                 val c = ensureConnected(timeoutMs = 12_000L)
-                if (cancelled.get()) return@execute
+                if (cancelled.get()) return@submit
                 val details = AuthSessionDetails().apply {
                     deviceFriendlyName = safeDeviceName(deviceNamePrefix)
                     platformType = EAuthTokenPlatformType.k_EAuthTokenPlatformType_SteamClient
                     clientOSType = EOSType.AndroidUnknown
                     persistentSession = true
                 }
-                val session: QrAuthSession = c.authentication.beginAuthSessionViaQR(details).get(15, TimeUnit.SECONDS)
-                if (cancelled.get()) return@execute
+                val beginFuture = c.authentication.beginAuthSessionViaQR(details)
+                activeStepFuture.set(beginFuture)
+                if (cancelled.get()) {
+                    beginFuture.cancel(true)
+                    return@submit
+                }
+                val session: QrAuthSession = beginFuture.get(15, TimeUnit.SECONDS)
+                if (cancelled.get()) return@submit
                 session.challengeUrlChanged = IChallengeUrlChanged { updated ->
                     if (!cancelled.get()) {
                         updated?.challengeUrl?.let(onChallengeUrl)
                     }
                 }
                 session.challengeUrl?.let(onChallengeUrl)
-                val poll = session.pollingWaitForResult().get(QR_POLL_TIMEOUT_SEC, TimeUnit.SECONDS)
-                if (cancelled.get()) return@execute
+                val pollFuture = session.pollingWaitForResult()
+                activeStepFuture.set(pollFuture)
+                if (cancelled.get()) {
+                    pollFuture.cancel(true)
+                    return@submit
+                }
+                val poll = pollFuture.get(QR_POLL_TIMEOUT_SEC, TimeUnit.SECONDS)
+                if (cancelled.get()) return@submit
                 val saved = finalizeInteractiveAuth(poll)
                 resultFuture.complete(saved)
             } catch (e: Throwable) {
@@ -307,10 +349,14 @@ class SteamSessionManager(
                     onError(root)
                     resultFuture.completeExceptionally(root)
                 }
+            } finally {
+                activeStepFuture.set(null)
             }
         }
         return ActiveQrLogin(resultFuture) {
             cancelled.set(true)
+            activeStepFuture.getAndSet(null)?.cancel(true)
+            submittedTask.cancel(true)
             resultFuture.cancel(true)
         }
     }
@@ -322,6 +368,7 @@ class SteamSessionManager(
         authenticator: SteamGuardAuthenticator,
     ): CompletableFuture<SteamCredentials> {
         val future = CompletableFuture<SteamCredentials>()
+        val activeStepFuture = AtomicReference<CompletableFuture<*>?>(null)
         val bridge = object : IAuthenticator {
             override fun acceptDeviceConfirmation(): CompletableFuture<Boolean> =
                 authenticator.acceptDeviceConfirmation()
@@ -332,9 +379,11 @@ class SteamSessionManager(
             override fun getEmailCode(email: String?, previousCodeWasIncorrect: Boolean): CompletableFuture<String> =
                 authenticator.getEmailCode(email.orEmpty(), previousCodeWasIncorrect)
         }
-        callbackExecutor.execute {
+        val submittedTask: Future<*> = authExecutor.submit {
             try {
+                if (future.isCancelled) return@submit
                 val c = ensureConnected(timeoutMs = 12_000L)
+                if (future.isCancelled) return@submit
                 val details = AuthSessionDetails().apply {
                     this.username = username
                     this.password = password
@@ -344,12 +393,33 @@ class SteamSessionManager(
                     this.persistentSession = true
                     this.authenticator = bridge
                 }
-                val session = c.authentication.beginAuthSessionViaCredentials(details).get(15, TimeUnit.SECONDS)
-                val poll = session.pollingWaitForResult().get(CREDENTIALS_POLL_TIMEOUT_SEC, TimeUnit.SECONDS)
+                val beginFuture = c.authentication.beginAuthSessionViaCredentials(details)
+                activeStepFuture.set(beginFuture)
+                if (future.isCancelled) {
+                    beginFuture.cancel(true)
+                    return@submit
+                }
+                val session = beginFuture.get(15, TimeUnit.SECONDS)
+                val pollFuture = session.pollingWaitForResult()
+                activeStepFuture.set(pollFuture)
+                if (future.isCancelled) {
+                    pollFuture.cancel(true)
+                    return@submit
+                }
+                val poll = pollFuture.get(CREDENTIALS_POLL_TIMEOUT_SEC, TimeUnit.SECONDS)
+                if (future.isCancelled) return@submit
                 val saved = finalizeInteractiveAuth(poll)
                 future.complete(saved)
             } catch (e: Throwable) {
                 future.completeExceptionally(unwrapCause(e))
+            } finally {
+                activeStepFuture.set(null)
+            }
+        }
+        future.whenComplete { _, _ ->
+            if (future.isCancelled) {
+                activeStepFuture.getAndSet(null)?.cancel(true)
+                submittedTask.cancel(true)
             }
         }
         return future
@@ -385,6 +455,7 @@ class SteamSessionManager(
 
     fun shutdown() {
         teardownClient(expected = true)
+        runCatching { sharedHttpClient.connectionPool.evictAll() }
     }
 
     /**
@@ -412,20 +483,8 @@ class SteamSessionManager(
 
     private fun createClientLocked(savedCellId: Int): SteamClient {
         cmCacheFile.parentFile?.mkdirs()
-        val httpClient = OkHttpClient.Builder()
-            .dispatcher(
-                Dispatcher().apply {
-                    maxRequests = 64
-                    maxRequestsPerHost = 16
-                },
-            )
-            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .build()
         val config = SteamConfiguration.create { builder ->
-            builder.withHttpClient(httpClient)
+            builder.withHttpClient(sharedHttpClient)
             builder.withProtocolTypes(EnumSet.of(ProtocolTypes.WEB_SOCKET, ProtocolTypes.TCP))
             builder.withDirectoryFetch(true)
             builder.withServerListProvider(FileServerListProvider(cmCacheFile))
@@ -442,34 +501,49 @@ class SteamSessionManager(
         subscriptions.clear()
 
         subscriptions += mgr.subscribe(ConnectedCallback::class.java) { _ ->
-            connected = true
-            connectFutureRef.get()?.complete(Unit)
+            val future = synchronized(stateLock) {
+                if (client !== c) return@subscribe
+                connected = true
+                connectFutureRef.get()
+            }
+            future?.complete(Unit)
         }
 
         subscriptions += mgr.subscribe(DisconnectedCallback::class.java) { cb ->
-            val wasExpected = expectedDisconnect || cb.isUserInitiated
-            connected = false
-            loggedIn = false
+            val (wasExpected, cf, lf) = synchronized(stateLock) {
+                if (client !== c) return@subscribe
+                val exp = expectedDisconnect || cb.isUserInitiated
+                connected = false
+                loggedIn = false
+                Triple(exp, connectFutureRef.get(), logonFutureRef.get())
+            }
             val err = IllegalStateException("Disconnected from Steam CM (userInitiated=${cb.isUserInitiated})")
-            connectFutureRef.get()?.completeExceptionally(err)
-            logonFutureRef.get()?.completeExceptionally(err)
+            cf?.completeExceptionally(err)
+            lf?.completeExceptionally(err)
             if (!wasExpected) {
                 Log.w(TAG, "Unexpected CM disconnect")
             }
         }
 
         subscriptions += mgr.subscribe(LoggedOnCallback::class.java) { cb ->
-            if (cb.result == EResult.OK) {
-                loggedIn = true
-                sessionReplacedExternally = false
-            } else {
-                loggedIn = false
+            val lf = synchronized(stateLock) {
+                if (client !== c) return@subscribe
+                if (cb.result == EResult.OK) {
+                    loggedIn = true
+                    sessionReplacedExternally = false
+                } else {
+                    loggedIn = false
+                }
+                logonFutureRef.get()
             }
-            logonFutureRef.get()?.complete(cb)
+            lf?.complete(cb)
         }
 
         subscriptions += mgr.subscribe(LoggedOffCallback::class.java) { cb ->
-            loggedIn = false
+            synchronized(stateLock) {
+                if (client !== c) return@subscribe
+                loggedIn = false
+            }
             val elapsedSinceLogon = System.currentTimeMillis() - lastLogonStartedAtMs.get()
             if (cb.result == EResult.LogonSessionReplaced || cb.result == EResult.LoggedInElsewhere) {
                 if (elapsedSinceLogon > SELF_EVICTION_GRACE_MS) {
@@ -489,9 +563,10 @@ class SteamSessionManager(
             }
         }
 
-        pumpRunning.set(true)
+        val myPumpRunning = AtomicBoolean(true)
+        pumpFlag = myPumpRunning
         pumpThread = Thread({
-            while (pumpRunning.get()) {
+            while (myPumpRunning.get()) {
                 try {
                     mgr.runWaitAllCallbacks(500L)
                 } catch (_: InterruptedException) {
@@ -514,13 +589,14 @@ class SteamSessionManager(
 
     private fun teardownClientLocked(expected: Boolean) {
         expectedDisconnect = expected
-        pumpRunning.set(false)
+        pumpFlag?.set(false)
+        pumpFlag = null
         subscriptions.forEach { runCatching { it.close() } }
         subscriptions.clear()
         val oldClient = client
         client = null
         callbackManager = null
-        // Intentionally drop reference without closing sharedCdnClient's underlying OkHttpClient
+        // Intentionally drop reference without closing sharedCdnClient's underlying sharedHttpClient
         // while in-flight requests may still be unwinding.
         sharedCdnClient = null
         connected = false

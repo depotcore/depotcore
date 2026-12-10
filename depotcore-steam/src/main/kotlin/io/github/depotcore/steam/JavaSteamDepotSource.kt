@@ -18,10 +18,13 @@ import io.github.depotcore.core.SteamException
 import io.github.depotcore.core.SteamLaunchResolver
 import io.github.depotcore.core.SteamManifestCache
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 private fun DepotChunkSpec.toJavaSteamChunk(): ChunkData =
@@ -66,7 +69,7 @@ class JavaSteamDepotSource(
     override fun endDownload() = sessionManager.endDownloadActivity()
 
     override fun resolveDepotPlan(depot: SteamDepotSpec, branchName: String): DepotDownloadPlan {
-        val session = sessionManager.ensureLoggedIn()
+        var session = sessionManager.ensureLoggedIn()
 
         val keyJob = session.steamApps.getDepotDecryptionKey(depot.depotId, depot.sourceAppId)
         keyJob.timeout = CM_TIMEOUT_MS
@@ -97,13 +100,15 @@ class JavaSteamDepotSource(
 
         val requestCode = try {
             runBlocking {
-                session.steamContent.getManifestRequestCode(
-                    depotId = depot.depotId,
-                    appId = depot.sourceAppId,
-                    manifestId = depot.manifestGid,
-                    branch = branchName,
-                    parentScope = this,
-                ).await()
+                withTimeout(CM_TIMEOUT_MS) {
+                    session.steamContent.getManifestRequestCode(
+                        depotId = depot.depotId,
+                        appId = depot.sourceAppId,
+                        manifestId = depot.manifestGid,
+                        branch = branchName,
+                        parentScope = this,
+                    ).await()
+                }
             }
         } catch (e: Exception) {
             throw SteamException(
@@ -119,6 +124,9 @@ class JavaSteamDepotSource(
         var lastErr: Throwable? = null
         var refreshedPool = false
         for (attempt in 0 until MAX_MANIFEST_RETRIES) {
+            if (attempt > 0) {
+                session = sessionManager.ensureLoggedIn()
+            }
             val server = pickServer(servers, triedHosts, preferredDifferentFrom = null, attempt = attempt)
                 ?: run {
                     if (!refreshedPool) {
@@ -158,6 +166,7 @@ class JavaSteamDepotSource(
                     if ((httpCode == 401 || httpCode == 403) && !retriedWithAuth) {
                         retriedWithAuth = true
                         authTokens.remove(depot.depotId to host)
+                        session = sessionManager.ensureLoggedIn()
                         token = fetchAuthToken(session, depot.sourceAppId, depot.depotId, server)
                         if (token != null) continue
                     }
@@ -240,8 +249,11 @@ class JavaSteamDepotSource(
         )
     }
 
-    override fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec): ByteArray {
-        val session = sessionManager.ensureLoggedIn()
+    override fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec): ByteArray =
+        downloadChunk(plan, chunk) { false }
+
+    override fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec, isCancelled: () -> Boolean): ByteArray {
+        var session = sessionManager.ensureLoggedIn()
         val jsChunk = chunk.toJavaSteamChunk()
         var servers = getOrderedServers(session, plan.sourceAppId)
         val triedHosts = HashSet<String>()
@@ -254,8 +266,9 @@ class JavaSteamDepotSource(
         var attempt = 0
 
         while (true) {
-            if (Thread.currentThread().isInterrupted) {
-                throw InterruptedException("Chunk download interrupted")
+            checkNotCancelled(isCancelled)
+            if (attempt > 0) {
+                session = sessionManager.ensureLoggedIn()
             }
             var server = pickServer(servers, triedHosts, preferredDifferentFrom = lastFailedServer, attempt = attempt)
             if (server == null) {
@@ -282,12 +295,13 @@ class JavaSteamDepotSource(
             var retriedWithAuth = false
 
             while (true) {
+                checkNotCancelled(isCancelled)
                 // Workaround for JavaSteam 1.8.0 Client.downloadDepotChunkFuture bug: when depotKey != null
                 // it mistakenly requires destination.size >= chunk.compressedLength, which exceeds
                 // uncompressedLength on tiny chunks due to AES/VZip/VZstd framing overhead.
                 val destination = ByteArray(maxOf(chunk.uncompressedLength, chunk.compressedLength))
                 try {
-                    val written = session.cdnClient.downloadDepotChunkFuture(
+                    val future = session.cdnClient.downloadDepotChunkFuture(
                         depotId = plan.depotId,
                         chunk = jsChunk,
                         server = server,
@@ -295,7 +309,8 @@ class JavaSteamDepotSource(
                         depotKey = plan.depotKey,
                         proxyServer = null,
                         cdnAuthToken = token,
-                    ).get(CHUNK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    )
+                    val written = awaitFutureCancellable(future, CHUNK_TIMEOUT_MS, isCancelled)
 
                     if (written != chunk.uncompressedLength) {
                         throw IOException("Unexpected decoded chunk length: $written != ${chunk.uncompressedLength}")
@@ -316,12 +331,14 @@ class JavaSteamDepotSource(
                     }
                     return payload
                 } catch (e: Throwable) {
-                    if (e is InterruptedException) throw e
+                    if (e is InterruptedException || e is CancellationException) throw e
+                    checkNotCancelled(isCancelled)
                     val root = SteamSessionManager.unwrapCause(e)
                     val httpCode = extractHttpStatus(root)
                     if ((httpCode == 401 || httpCode == 403) && !retriedWithAuth) {
                         retriedWithAuth = true
                         authTokens.remove(plan.depotId to host)
+                        session = sessionManager.ensureLoggedIn()
                         token = fetchAuthToken(session, plan.sourceAppId, plan.depotId, server)
                         if (token != null) continue
                     }
@@ -356,17 +373,59 @@ class JavaSteamDepotSource(
                         )
                     }
 
-                    servers = getOrderedServers(session, plan.sourceAppId)
                     val backoffMs = when {
                         httpCode == 404 -> 0L
                         isOriginThrottle && consecutive503s >= 3 -> 4_500L
                         attempt == 1 -> 150L
                         else -> (250L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(4_000L)
                     }
-                    if (backoffMs > 0L) Thread.sleep(backoffMs)
+                    if (backoffMs > 0L) sleepCancellable(backoffMs, isCancelled)
+                    session = sessionManager.ensureLoggedIn()
+                    servers = getOrderedServers(session, plan.sourceAppId)
                     break
                 }
             }
+        }
+    }
+
+    private fun checkNotCancelled(isCancelled: () -> Boolean) {
+        if (isCancelled() || Thread.currentThread().isInterrupted) {
+            throw CancellationException("Chunk download cancelled")
+        }
+    }
+
+    private fun <T> awaitFutureCancellable(
+        future: java.util.concurrent.CompletableFuture<T>,
+        timeoutMs: Long,
+        isCancelled: () -> Boolean,
+    ): T {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (true) {
+            if (isCancelled() || Thread.currentThread().isInterrupted) {
+                future.cancel(true)
+                throw CancellationException("Chunk download cancelled")
+            }
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+            if (remainingMs <= 0L) {
+                future.cancel(true)
+                throw TimeoutException("Chunk download timed out after ${timeoutMs}ms")
+            }
+            val step = minOf(CANCEL_POLL_MS, remainingMs)
+            try {
+                return future.get(step, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                // Keep polling until deadline or cancellation.
+            }
+        }
+    }
+
+    private fun sleepCancellable(durationMs: Long, isCancelled: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(durationMs)
+        while (true) {
+            checkNotCancelled(isCancelled)
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+            if (remainingMs <= 0L) return
+            Thread.sleep(minOf(CANCEL_POLL_MS, remainingMs))
         }
     }
 
@@ -427,11 +486,13 @@ class JavaSteamDepotSource(
                 cachedServers
             } else {
                 val fetched = runBlocking {
-                    session.steamContent.getServersForSteamPipe(
-                        cellId = session.cellId.takeIf { it > 0 },
-                        maxNumServers = 32,
-                        parentScope = this,
-                    ).await()
+                    withTimeout(CM_TIMEOUT_MS) {
+                        session.steamContent.getServersForSteamPipe(
+                            cellId = session.cellId.takeIf { it > 0 },
+                            maxNumServers = 32,
+                            parentScope = this,
+                        ).await()
+                    }
                 }
                 cachedServers = fetched
                 serversFetchedAtMs = now
@@ -480,7 +541,9 @@ class JavaSteamDepotSource(
             getCachedAuthToken(depotId, host)?.let { return it }
             return runCatching {
                 val res = runBlocking {
-                    session.steamContent.getCDNAuthToken(appId, depotId, host, parentScope = this).await()
+                    withTimeout(CM_TIMEOUT_MS) {
+                        session.steamContent.getCDNAuthToken(appId, depotId, host, parentScope = this).await()
+                    }
                 }
                 if (res.result == EResult.OK && res.token.isNotBlank()) {
                     val now = System.currentTimeMillis()
@@ -571,6 +634,14 @@ class JavaSteamDepotSource(
         private const val MAX_CDN_RETRIES = 10
         private const val MAX_503_RETRIES = 24
         private const val MAX_ORIGIN_503_WINDOW_MS = 95_000L
-        private val HTTP_CODE_REGEX = Regex("""\b([45]\d{2})\b""")
+        private const val CANCEL_POLL_MS = 200L
+
+        internal fun parseHttpStatusFromMessage(message: String): Int? =
+            HTTP_CODE_REGEX.find(message)?.groupValues?.get(1)?.toIntOrNull()
+
+        private val HTTP_CODE_REGEX =
+            Regex(
+                """(?i)(?:HTTP(?:/\d(?:\.\d)?)?\s+|status(?:\s*code)?\s*[:=]\s*|response\s+code\s*[:=]?\s*|code\s*[:=]\s*)([45]\d{2})\b""",
+            )
     }
 }

@@ -47,7 +47,8 @@ class SteamPlayCompatParserTest {
                     }
                     children += KeyValue("1944430").apply {
                         children += KeyValue("appid", "1944430")
-                        children += KeyValue("environment", "LD_LIBRARY_PATH=/usr/lib/steamos/mesa/lib:\$LD_LIBRARY_PATH")
+                        children +=
+                            KeyValue("environment", "LD_LIBRARY_PATH=/usr/lib/steamos/mesa/lib:\$LD_LIBRARY_PATH")
                         children += KeyValue("comment", "Amnesia: The Bunker")
                     }
                     children += KeyValue("3764200").apply {

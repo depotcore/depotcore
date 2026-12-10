@@ -443,4 +443,31 @@ class SteamLayerTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun httpStatusRegexMatchesStatusContextWithoutFalsePositivesOnPortsOrByteCounts() {
+        assertEquals(503, JavaSteamDepotSource.parseHttpStatusFromMessage("HTTP 503 Service Unavailable"))
+        assertEquals(403, JavaSteamDepotSource.parseHttpStatusFromMessage("HTTP/1.1 403 Forbidden"))
+        assertEquals(404, JavaSteamDepotSource.parseHttpStatusFromMessage("Unexpected status code: 404"))
+        assertEquals(429, JavaSteamDepotSource.parseHttpStatusFromMessage("response code=429"))
+        assertNull(JavaSteamDepotSource.parseHttpStatusFromMessage("Failed connecting to cache1.steamcontent.com:443"))
+        assertNull(JavaSteamDepotSource.parseHttpStatusFromMessage("Unexpected decoded chunk length: 512 != 520"))
+    }
+
+    @Test
+    fun credentialVaultOnlyClearsOnPermanentCryptoOrDataErrors() {
+        assertTrue(AndroidKeystoreCredentialVault.isPermanentVaultError(javax.crypto.AEADBadTagException("tag")))
+        assertTrue(AndroidKeystoreCredentialVault.isPermanentVaultError(java.security.InvalidKeyException("bad key")))
+        assertTrue(AndroidKeystoreCredentialVault.isPermanentVaultError(org.json.JSONException("corrupt")))
+        assertTrue(
+            AndroidKeystoreCredentialVault.isPermanentVaultError(
+                RuntimeException("wrapped", java.security.UnrecoverableKeyException("gone")),
+            ),
+        )
+        assertFalse(
+            AndroidKeystoreCredentialVault.isPermanentVaultError(java.security.ProviderException("keystore busy")),
+        )
+        assertFalse(AndroidKeystoreCredentialVault.isPermanentVaultError(java.security.KeyStoreException("transient")))
+        assertFalse(AndroidKeystoreCredentialVault.isPermanentVaultError(RuntimeException("binder hiccup")))
+    }
 }
