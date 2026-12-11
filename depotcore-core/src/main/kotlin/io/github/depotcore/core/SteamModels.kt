@@ -73,6 +73,7 @@ data class SteamArtworkUrls(
     val coverCandidates: List<String>,
     val heroCandidates: List<String>,
     val iconCandidates: List<String>,
+    val logoCandidates: List<String> = emptyList(),
 )
 
 /** Public Steam store search/featured item summary before PICS hydration. */

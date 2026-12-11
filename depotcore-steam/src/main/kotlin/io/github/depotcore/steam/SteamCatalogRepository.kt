@@ -387,10 +387,14 @@ class SteamCatalogRepository(
             ),
             heroCandidates = listOf(
                 "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/$appId/library_hero.jpg",
-                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/$appId/header.jpg",
+                "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/library_hero.jpg",
             ),
             iconCandidates = listOf(
                 "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/$appId/header.jpg",
+            ),
+            logoCandidates = listOf(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/$appId/logo.png",
+                "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/logo.png",
             ),
         )
     }
@@ -473,11 +477,15 @@ class SteamCatalogRepository(
                     ),
                     heroCandidates = listOf(
                         "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${hit.appId}/library_hero.jpg",
-                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${hit.appId}/header.jpg",
+                        "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${hit.appId}/library_hero.jpg",
                     ),
                     iconCandidates = listOfNotNull(
                         hit.coverUrl,
                         "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${hit.appId}/header.jpg",
+                    ),
+                    logoCandidates = listOf(
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${hit.appId}/logo.png",
+                        "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${hit.appId}/logo.png",
                     ),
                 )
                 val record = SteamGameRecord(

@@ -187,12 +187,20 @@ class SteamPluginService : GameSourcePluginService() {
 
     override fun onOpenArtwork(callerUid: Int, sourceGameId: String, kind: String): ParcelFileDescriptor? {
         requireApprovedHost(callerUid)
-        if (kind != ArtworkKind.COVER && kind != ArtworkKind.ICON && kind != ArtworkKind.HERO) return null
+        if (kind != ArtworkKind.COVER && kind != ArtworkKind.ICON && kind != ArtworkKind.HERO && kind != ARTWORK_KIND_LOGO) {
+            return null
+        }
         val appId = sourceGameId.toIntOrNull()?.takeIf { it > 0 } ?: return null
         val urls = catalog.lookupArtworkUrls(appId)
         val candidates = when (kind) {
             ArtworkKind.HERO -> urls.heroCandidates
             ArtworkKind.ICON -> urls.iconCandidates
+            ARTWORK_KIND_LOGO -> urls.logoCandidates.ifEmpty {
+                listOf(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/$appId/logo.png",
+                    "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/logo.png",
+                )
+            }
             else -> urls.coverCandidates
         }
         if (candidates.isEmpty()) return null
@@ -414,6 +422,8 @@ class SteamPluginService : GameSourcePluginService() {
         }
 
         fun isInstallRunning(installId: String): Boolean = installCoordinator?.isRunning(installId) == true
+
+        private const val ARTWORK_KIND_LOGO = "logo"
 
         private fun errorMessage(context: Context, code: Int): String = context.getString(
             when (code) {

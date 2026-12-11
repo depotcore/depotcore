@@ -501,6 +501,7 @@ object SteamAppInfoParser {
         val coverCandidates = LinkedHashSet<String>()
         val heroCandidates = LinkedHashSet<String>()
         val iconCandidates = LinkedHashSet<String>()
+        val logoCandidates = LinkedHashSet<String>()
 
         extractAssetPath(assetsFull["library_header"], preferredLanguage)?.let { rel ->
             coverCandidates += "$FASTLY_ASSETS/$appId/$rel"
@@ -520,7 +521,13 @@ object SteamAppInfoParser {
         }
         heroCandidates += "$FASTLY_ASSETS/$appId/library_hero.jpg"
         heroCandidates += "$AKAMAI_ASSETS/$appId/library_hero.jpg"
-        heroCandidates += "$FASTLY_ASSETS/$appId/header.jpg"
+
+        extractAssetPath(assetsFull["library_logo"], preferredLanguage)?.let { rel ->
+            logoCandidates += "$FASTLY_ASSETS/$appId/$rel"
+            logoCandidates += "$AKAMAI_ASSETS/$appId/$rel"
+        }
+        logoCandidates += "$FASTLY_ASSETS/$appId/logo.png"
+        logoCandidates += "$AKAMAI_ASSETS/$appId/logo.png"
 
         val iconHash = common["icon"].asString()?.trim()?.takeIf { it.isNotEmpty() }
             ?: fallbackIconHash?.trim()?.takeIf { it.isNotEmpty() }
@@ -533,6 +540,7 @@ object SteamAppInfoParser {
             coverCandidates = coverCandidates.toList(),
             heroCandidates = heroCandidates.toList(),
             iconCandidates = iconCandidates.toList(),
+            logoCandidates = logoCandidates.toList(),
         )
     }
 
