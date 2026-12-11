@@ -7,6 +7,7 @@ import build.amphora.plugin.LaunchPlan
 import build.amphora.plugin.LaunchPrepareRequest
 import io.github.depotcore.core.SteamBinaryArch
 import io.github.depotcore.core.SteamLaunchResolver
+import java.security.SecureRandom
 
 /** Offline player identity exposed to the game through `configs.user.ini`. */
 data class OfflineSteamIdentity(
@@ -15,7 +16,59 @@ data class OfflineSteamIdentity(
 ) {
     companion object {
         const val DEFAULT_ACCOUNT_NAME = "Player"
+
+        /** Valve Individual Public SteamID64 base (`0x0110000100000000L`). */
+        const val INDIVIDUAL_STEAM_ID64_BASE = 76561197960265728L
+
+        /** Minimum valid Individual SteamID64 (`accountId = 1`). */
+        const val MIN_INDIVIDUAL_STEAM_ID64 = INDIVIDUAL_STEAM_ID64_BASE + 1L
+
+        /** Maximum valid Individual SteamID64 (`accountId = 0xFFFFFFFF`). */
+        const val MAX_INDIVIDUAL_STEAM_ID64 = INDIVIDUAL_STEAM_ID64_BASE + 0xFFFFFFFFL
+
+        /** Classic Goldberg / Steam SDK placeholder SteamID64 (`accountId = 22202`). */
         const val DEFAULT_OFFLINE_STEAM_ID = 76561197960287930L
+
+        const val MAX_ACCOUNT_NAME_LENGTH = 64
+
+        private const val RANDOM_ACCOUNT_ID_MIN = 100_000_000L
+        private const val RANDOM_ACCOUNT_ID_SPAN = 1_900_000_000L
+        private val defaultRandom = SecureRandom()
+
+        /** Returns true when [id] is a valid Steam Public Individual SteamID64. */
+        fun isValidSteamId64(id: Long): Boolean = id in MIN_INDIVIDUAL_STEAM_ID64..MAX_INDIVIDUAL_STEAM_ID64
+
+        /** Parses a trimmed 17-digit Individual SteamID64, or null when empty/invalid. */
+        fun parseSteamId64(raw: String?): Long? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty() || !trimmed.all(Char::isDigit)) return null
+            return trimmed.toLongOrNull()?.takeIf(::isValidSteamId64)
+        }
+
+        /** Converts a valid Individual SteamID64 to its 32-bit Steam3 account ID. */
+        fun toSteam3AccountId(steamId64: Long): Long {
+            require(isValidSteamId64(steamId64)) { "Not a valid Individual SteamID64: $steamId64" }
+            return steamId64 - INDIVIDUAL_STEAM_ID64_BASE
+        }
+
+        /** Normalizes a user-supplied offline player name, returning null when empty. */
+        fun sanitizeAccountName(raw: String?): String? {
+            val cleaned = raw
+                .orEmpty()
+                .replace('\r', ' ')
+                .replace('\n', ' ')
+                .replace('\u0000', ' ')
+                .filterNot(Char::isISOControl)
+                .trim()
+                .take(MAX_ACCOUNT_NAME_LENGTH)
+            return cleaned.takeIf { it.isNotEmpty() }
+        }
+
+        /** Generates a random valid Individual SteamID64 outside Valve's low placeholder IDs. */
+        fun randomOfflineSteamId64(random: SecureRandom = defaultRandom): Long {
+            val offset = (random.nextLong() and Long.MAX_VALUE) % RANDOM_ACCOUNT_ID_SPAN
+            return INDIVIDUAL_STEAM_ID64_BASE + RANDOM_ACCOUNT_ID_MIN + offset
+        }
     }
 }
 
@@ -80,8 +133,10 @@ class ColdClientLaunchPreparer(
             runtimeDir,
             "$base/steam_settings/configs.user.ini",
             buildGbeUserIni(
-                accountName = identity.accountName.ifBlank { OfflineSteamIdentity.DEFAULT_ACCOUNT_NAME },
-                steamId64 = identity.steamId64.takeIf { it > 0L } ?: OfflineSteamIdentity.DEFAULT_OFFLINE_STEAM_ID,
+                accountName = OfflineSteamIdentity.sanitizeAccountName(identity.accountName)
+                    ?: OfflineSteamIdentity.DEFAULT_ACCOUNT_NAME,
+                steamId64 = identity.steamId64.takeIf(OfflineSteamIdentity::isValidSteamId64)
+                    ?: OfflineSteamIdentity.DEFAULT_OFFLINE_STEAM_ID,
                 language = language,
             ),
         )

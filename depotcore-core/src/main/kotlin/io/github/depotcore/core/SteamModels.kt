@@ -93,6 +93,18 @@ data class SteamSaveFileRule(
     val recursive: Boolean = false,
 )
 
+/** Steam Cloud `ufs.rootoverrides` entry remapping a root for a specific OS. */
+data class SteamCloudRootOverride(
+    val root: String,
+    val os: String,
+    val useInstead: String,
+    val addPath: String? = null,
+    val pathReplacements: List<Pair<String, String>> = emptyList(),
+)
+
+/** Steam Cloud per-app storage limits parsed from AppInfo `ufs`. */
+data class SteamCloudQuota(val maxBytes: Long = 0L, val maxNumFiles: Int = 0)
+
 /** ARM64 / Steam Frame compatibility tier parsed from `common.steam_frame_compatibility.category`. */
 enum class SteamCompatTier {
     UNKNOWN,
@@ -133,6 +145,10 @@ data class SteamGameRecord(
     val sharedRedistDepotIds: Set<Int> = emptySet(),
     /** Windows save file locations declared in Steam AppInfo `ufs.savefiles`. */
     val cloudSavePaths: List<SteamSaveFileRule> = emptyList(),
+    /** Steam Cloud storage quota limits declared in AppInfo `ufs`. */
+    val cloudQuota: SteamCloudQuota = SteamCloudQuota(),
+    /** Steam Cloud OS root overrides declared in AppInfo `ufs.rootoverrides`. */
+    val cloudRootOverrides: List<SteamCloudRootOverride> = emptyList(),
     /** Valve ARM64 / Steam Frame compatibility tier (`common.steam_frame_compatibility.category`). */
     val compatTier: SteamCompatTier = SteamCompatTier.UNKNOWN,
     /** Concise human-readable caveat or unsupported reason from `steam_frame_compatibility.tests`. */

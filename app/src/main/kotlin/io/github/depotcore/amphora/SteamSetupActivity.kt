@@ -24,9 +24,11 @@ import android.widget.TextView
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import io.github.depotcore.launch.offline.OfflineSteamIdentity
 import io.github.depotcore.steam.SteamCredentials
 import io.github.depotcore.steam.SteamGuardAuthenticator
 import io.github.depotcore.steam.SteamSessionManager
+import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 
@@ -364,6 +366,121 @@ class SteamSetupActivity : Activity() {
         overlayRow.addView(overlayTextCol)
         overlayRow.addView(overlayToggle)
 
+        // Optional offline GBE identity override (defaults to the signed-in Steam account).
+        val identityBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(COLOR_SURFACE_SUNKEN, COLOR_HAIRLINE, radiusDp = 10)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        identityBox.addView(
+            TextView(this).apply {
+                text = getString(R.string.setup_offline_identity_title)
+                setTextColor(COLOR_TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            },
+        )
+        identityBox.addView(
+            TextView(this).apply {
+                text = getString(R.string.setup_offline_identity_desc)
+                setTextColor(COLOR_TEXT_FAINT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setPadding(0, dp(2), 0, dp(8))
+            },
+        )
+        val offlineNameInput = styledInput(
+            hintText = getString(R.string.setup_offline_name_hint, credentials.displayName),
+            inputTypeFlags = InputType.TYPE_CLASS_TEXT,
+            password = false,
+        ).apply {
+            setText(runtimePrefs.customOfflineAccountName.orEmpty())
+        }
+        val offlineIdInput = styledInput(
+            hintText = getString(R.string.setup_offline_steamid_hint, credentials.steamId64),
+            inputTypeFlags = InputType.TYPE_CLASS_NUMBER,
+            password = false,
+        ).apply {
+            setText(runtimePrefs.customOfflineSteamId64?.let { String.format(Locale.ROOT, "%d", it) }.orEmpty())
+        }
+        val identityWarn = TextView(this).apply {
+            setTextColor(COLOR_ACCENT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(2), dp(6), dp(2), 0)
+            visibility = View.GONE
+        }
+        val identityError = TextView(this).apply {
+            setTextColor(COLOR_DANGER)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(2), dp(6), dp(2), 0)
+            visibility = View.GONE
+        }
+        fun refreshIdentityNotice(parsedId: Long?) {
+            val mismatch = parsedId != null && credentials.steamId64 > 0L && parsedId != credentials.steamId64
+            if (mismatch) {
+                identityWarn.text = getString(R.string.setup_offline_steamid_mismatch_warn)
+                identityWarn.visibility = View.VISIBLE
+            } else {
+                identityWarn.visibility = View.GONE
+            }
+        }
+        fun saveOfflineIdentity(): Boolean {
+            val rawId = offlineIdInput.text?.toString()?.trim().orEmpty()
+            val parsedId = if (rawId.isEmpty()) {
+                null
+            } else {
+                OfflineSteamIdentity.parseSteamId64(rawId) ?: run {
+                    identityError.text = getString(R.string.setup_offline_steamid_invalid)
+                    identityError.visibility = View.VISIBLE
+                    return false
+                }
+            }
+            identityError.visibility = View.GONE
+            runtimePrefs.customOfflineAccountName = offlineNameInput.text?.toString()
+            runtimePrefs.customOfflineSteamId64 = parsedId
+            refreshIdentityNotice(parsedId)
+            return true
+        }
+        refreshIdentityNotice(runtimePrefs.customOfflineSteamId64)
+        identityBox.addView(fieldLabel(getString(R.string.setup_offline_name_label)))
+        identityBox.addView(offlineNameInput, fullWidthParams(bottomMarginDp = 8))
+        identityBox.addView(fieldLabel(getString(R.string.setup_offline_steamid_label)))
+        identityBox.addView(offlineIdInput, fullWidthParams())
+        identityBox.addView(identityError, fullWidthParams())
+        identityBox.addView(identityWarn, fullWidthParams())
+        val identityActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+        identityActions.addView(
+            actionButton(
+                label = getString(R.string.setup_offline_identity_random),
+                fill = Color.TRANSPARENT,
+                stroke = COLOR_HAIRLINE_STRONG,
+                textColor = COLOR_TEXT_MUTED,
+            ) {
+                val rnd = OfflineSteamIdentity.randomOfflineSteamId64()
+                offlineIdInput.setText(String.format(Locale.ROOT, "%d", rnd))
+                saveOfflineIdentity()
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            },
+        )
+        identityActions.addView(
+            actionButton(
+                label = getString(R.string.setup_offline_identity_reset),
+                fill = Color.TRANSPARENT,
+                stroke = COLOR_HAIRLINE_STRONG,
+                textColor = COLOR_TEXT_MUTED,
+            ) {
+                offlineNameInput.setText("")
+                offlineIdInput.setText("")
+                saveOfflineIdentity()
+            },
+        )
+        identityBox.addView(identityActions, fullWidthParams())
+
         val modeOptions = listOf(
             Triple(SteamRuntimeMode.ONLINE_DOCKHOST, R.string.setup_mode_online, R.string.setup_mode_online_desc),
             Triple(SteamRuntimeMode.OFFLINE_COLDCLIENT, R.string.setup_mode_offline, R.string.setup_mode_offline_desc),
@@ -384,7 +501,9 @@ class SteamSetupActivity : Activity() {
             }
             val descRes = modeOptions.first { it.first == selected }.third
             modeDesc.text = getString(descRes)
-            overlayRow.visibility = if (selected == SteamRuntimeMode.OFFLINE_COLDCLIENT) View.VISIBLE else View.GONE
+            val offlineVis = if (selected == SteamRuntimeMode.OFFLINE_COLDCLIENT) View.VISIBLE else View.GONE
+            overlayRow.visibility = offlineVis
+            identityBox.visibility = offlineVis
         }
         for ((mode, labelRes, _) in modeOptions) {
             val btn = TextView(this).apply {
@@ -403,6 +522,12 @@ class SteamSetupActivity : Activity() {
         card.addView(modeDesc, fullWidthParams())
         card.addView(
             overlayRow,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            },
+        )
+        card.addView(
+            identityBox,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(8)
             },
@@ -493,6 +618,9 @@ class SteamSetupActivity : Activity() {
                 textColor = COLOR_CANVAS,
                 bold = true,
             ) {
+                if (runtimePrefs.mode == SteamRuntimeMode.OFFLINE_COLDCLIENT && !saveOfflineIdentity()) {
+                    return@actionButton
+                }
                 setResult(RESULT_OK)
                 finish()
             },

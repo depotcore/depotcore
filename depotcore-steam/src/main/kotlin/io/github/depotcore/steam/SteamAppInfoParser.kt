@@ -4,6 +4,8 @@ import `in`.dragonbra.javasteam.types.KeyValue
 import io.github.depotcore.core.DepotSelector
 import io.github.depotcore.core.SteamArtworkUrls
 import io.github.depotcore.core.SteamBranchSpec
+import io.github.depotcore.core.SteamCloudQuota
+import io.github.depotcore.core.SteamCloudRootOverride
 import io.github.depotcore.core.SteamCompatTier
 import io.github.depotcore.core.SteamControllerSupport
 import io.github.depotcore.core.SteamDepotSpec
@@ -90,7 +92,10 @@ object SteamAppInfoParser {
         val depotsNode = root["depots"]
         val referencedApps = collectDepotFromApps(depotsNode)
         val sharedRedistDepots = collectSharedRedistDepots(depotsNode)
-        val cloudSavePaths = parseSaveFiles(root["ufs"]["savefiles"])
+        val ufsNode = root["ufs"]
+        val cloudSavePaths = parseSaveFiles(ufsNode["savefiles"])
+        val cloudQuota = parseCloudQuota(ufsNode)
+        val cloudRootOverrides = parseRootOverrides(ufsNode["rootoverrides"])
         val branches = parseBranches(
             appId = appId,
             depotsNode = depotsNode,
@@ -149,6 +154,8 @@ object SteamAppInfoParser {
             ownedDlcIds = ownedDlcIds,
             sharedRedistDepotIds = sharedRedistDepots,
             cloudSavePaths = cloudSavePaths,
+            cloudQuota = cloudQuota,
+            cloudRootOverrides = cloudRootOverrides,
             compatTier = compatTier,
             compatNote = compatNote,
             controllerSupport = controllerSupport,
@@ -190,6 +197,43 @@ object SteamAppInfoParser {
             val pattern = child["pattern"].asString()?.trim()?.takeIf { it.isNotEmpty() }
             val recursive = child["recursive"].asBoolean(false)
             out += SteamSaveFileRule(root = rootName, path = path, pattern = pattern, recursive = recursive)
+        }
+        return out
+    }
+
+    /** Extracts Steam Cloud storage quota (`ufs.quota` / `ufs.maxnumfiles`). */
+    fun parseCloudQuota(ufsNode: KeyValue): SteamCloudQuota {
+        if (ufsNode === KeyValue.INVALID) return SteamCloudQuota()
+        val maxBytes = ufsNode["quota"].asLong(0L).coerceAtLeast(0L)
+        val maxFiles = ufsNode["maxnumfiles"].asInteger(0).coerceAtLeast(0)
+        return SteamCloudQuota(maxBytes = maxBytes, maxNumFiles = maxFiles)
+    }
+
+    /** Extracts OS root remapping rules from Steam AppInfo `ufs.rootoverrides`. */
+    fun parseRootOverrides(overridesNode: KeyValue): List<SteamCloudRootOverride> {
+        if (overridesNode === KeyValue.INVALID) return emptyList()
+        val out = ArrayList<SteamCloudRootOverride>()
+        for (child in overridesNode.children) {
+            val rootName = child["root"].asString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val osName = child["os"].asString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val useInstead = child["useinstead"].asString()?.trim()?.takeIf { it.isNotEmpty() } ?: rootName
+            val addPath = child["addpath"].asString()?.trim()?.takeIf { it.isNotEmpty() }
+            val replacements = ArrayList<Pair<String, String>>()
+            val transforms = child["pathtransforms"]
+            if (transforms !== KeyValue.INVALID) {
+                for (t in transforms.children) {
+                    val find = t["find"].asString().orEmpty()
+                    val replace = t["replace"].asString().orEmpty()
+                    if (find.isNotEmpty()) replacements += find to replace
+                }
+            }
+            out += SteamCloudRootOverride(
+                root = rootName,
+                os = osName,
+                useInstead = useInstead,
+                addPath = addPath,
+                pathReplacements = replacements,
+            )
         }
         return out
     }

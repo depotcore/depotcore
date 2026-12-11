@@ -41,6 +41,16 @@
     <string name="setup_mode_direct_desc">直接启动游戏可执行文件，不加载 Steam 运行时。</string>
     <string name="setup_offline_overlay_title">模拟 Steam Overlay 已开启</string>
     <string name="setup_offline_overlay_desc">仅对因未检测到 Steam Overlay 而弹窗或无法启动的游戏开启；开启后部分游戏内商店或邀请按钮可能无响应。</string>
+    <string name="setup_offline_identity_title">离线身份（GBE）</string>
+    <string name="setup_offline_identity_desc">留空默认跟随当前登录的 Steam 账号（推荐，可与 PC 存档和 Steam 云存档路径完全一致）。</string>
+    <string name="setup_offline_name_label">离线昵称（可选）</string>
+    <string name="setup_offline_name_hint">跟随账号（%1$s）</string>
+    <string name="setup_offline_steamid_label">离线 STEAMID64（可选）</string>
+    <string name="setup_offline_steamid_hint">跟随账号（%1$d）</string>
+    <string name="setup_offline_steamid_invalid">请输入合法的 17 位个人 SteamID64（如 76561198…），或留空。</string>
+    <string name="setup_offline_steamid_mismatch_warn">自定义 SteamID 与登录账号不同：离线轻量模式下将暂停自动云同步，避免串号覆写存档。</string>
+    <string name="setup_offline_identity_random">随机生成</string>
+    <string name="setup_offline_identity_reset">恢复跟随账号</string>
     <string name="setup_toggle_on">开</string>
     <string name="setup_toggle_off">关</string>
     <string name="setup_error_auth">登录失败：%1$s</string>

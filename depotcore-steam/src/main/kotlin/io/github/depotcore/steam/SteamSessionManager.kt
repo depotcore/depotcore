@@ -9,6 +9,7 @@ import `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesAuthSteamclient.CAuthentication_RefreshToken_Revoke_Request
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesAuthSteamclient.EAuthTokenPlatformType
 import `in`.dragonbra.javasteam.rpc.service.Authentication
+import `in`.dragonbra.javasteam.rpc.service.Cloud
 import `in`.dragonbra.javasteam.rpc.service.Player
 import `in`.dragonbra.javasteam.steam.authentication.AuthPollResult
 import `in`.dragonbra.javasteam.steam.authentication.AuthSessionDetails
@@ -57,6 +58,8 @@ data class ActiveSteamSession(
     val steamApps: SteamApps,
     val steamContent: SteamContent,
     val playerService: Player,
+    val cloudService: Cloud,
+    val httpClient: OkHttpClient,
     val cdnClient: CdnClient,
     val credentials: SteamCredentials,
     val cellId: Int,
@@ -620,11 +623,14 @@ class SteamSessionManager(
                 retryable = true,
             )
         val player = unified.createService(Player::class.java)
+        val cloud = unified.createService(Cloud::class.java)
         return ActiveSteamSession(
             client = c,
             steamApps = steamApps,
             steamContent = steamContent,
             playerService = player,
+            cloudService = cloud,
+            httpClient = sharedHttpClient,
             cdnClient = cdn,
             credentials = creds,
             cellId = activeCellId.takeIf { it > 0 } ?: creds.cellId,
@@ -642,7 +648,7 @@ class SteamSessionManager(
         private const val QR_POLL_TIMEOUT_SEC = 180L
         private const val CREDENTIALS_POLL_TIMEOUT_SEC = 180L
 
-        internal fun safeDeviceName(prefix: String): String {
+        fun safeDeviceName(prefix: String): String {
             val model = runCatching { Build.MODEL }.getOrNull()?.trim().orEmpty()
             return if (model.isNotEmpty()) "$prefix ($model)" else "$prefix Android"
         }

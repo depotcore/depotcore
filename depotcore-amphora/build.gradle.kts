@@ -45,7 +45,7 @@ android {
     }
 }
 
-val amphoraPluginApiVersion = providers.gradleProperty("amphora.pluginApiVersion").getOrElse("0.3.0-alpha.2")
+val amphoraPluginApiVersion = providers.gradleProperty("amphora.pluginApiVersion").getOrElse("0.3.0-alpha.3")
 
 dependencies {
     api(project(":depotcore-core"))

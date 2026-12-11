@@ -22,6 +22,9 @@ import build.amphora.plugin.PluginError
 import build.amphora.plugin.PluginException
 import build.amphora.plugin.PluginInfo
 import build.amphora.plugin.SourceGame
+import build.amphora.plugin.SyncProgress
+import build.amphora.plugin.SyncRequest
+import build.amphora.plugin.SyncResult
 import build.amphora.plugin.pluginError
 import io.github.depotcore.core.SteamDepotDownloader
 import io.github.depotcore.core.SteamException
@@ -32,6 +35,7 @@ import io.github.depotcore.launch.offline.OfflineSteamIdentity
 import io.github.depotcore.steam.AndroidKeystoreCredentialVault
 import io.github.depotcore.steam.JavaSteamDepotSource
 import io.github.depotcore.steam.SteamCatalogRepository
+import io.github.depotcore.steam.SteamCloudStateStore
 import io.github.depotcore.steam.SteamSessionManager
 import io.github.depotcore.steam.SteamStoreHttpClient
 import java.io.File
@@ -51,13 +55,15 @@ class SteamPluginService : GameSourcePluginService() {
         packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0"
     }
     override val capabilities: Int =
-        Capability.CATALOG or Capability.INSTALL or Capability.SEARCH or Capability.FEEDS or Capability.LAUNCH_PREPARE
+        Capability.CATALOG or Capability.INSTALL or Capability.SEARCH or Capability.FEEDS or
+            Capability.CLOUD_SYNC or Capability.LAUNCH_PREPARE
 
     private val vault by lazy { sharedVault(applicationContext) }
     private val approvals by lazy { sharedHostApprovals(applicationContext) }
     private val catalog by lazy { sharedCatalog(applicationContext) }
     private val coordinator by lazy { sharedCoordinator(applicationContext) }
     private val launchPreparer by lazy { sharedLaunchPreparer(applicationContext) }
+    private val cloudSyncManager by lazy { sharedCloudSyncManager(applicationContext) }
 
     @Volatile private var lastHostLocale: String = Locale.getDefault().toLanguageTag()
 
@@ -248,6 +254,12 @@ class SteamPluginService : GameSourcePluginService() {
         android.util.Log.i("SteamPluginService", "Session ended: $sessionId (appId=$sourceGameId)")
     }
 
+    override fun onSyncSaves(callerUid: Int, req: SyncRequest, saves: FileBroker, progress: SyncProgress): SyncResult =
+        translateSdkErrors {
+            requireApprovedHost(callerUid)
+            cloudSyncManager.sync(req, saves, progress)
+        }
+
     private inline fun <T> translateSdkErrors(block: () -> T): T = try {
         block()
     } catch (e: SteamException) {
@@ -290,6 +302,7 @@ class SteamPluginService : GameSourcePluginService() {
         private var installStoreInstance: SteamInstallStore? = null
         private var installCoordinator: AmphoraInstallCoordinator? = null
         private var launchPreparerInstance: SteamLaunchPreparer? = null
+        private var cloudSyncInstance: SteamCloudSyncManager? = null
         private var hostApprovalsInstance: HostApprovals? = null
 
         @Synchronized
@@ -317,10 +330,9 @@ class SteamPluginService : GameSourcePluginService() {
                     context = appCtx,
                     identityProvider = {
                         val creds = sharedVault(appCtx).load()
-                        OfflineSteamIdentity(
-                            accountName = creds?.displayName ?: OfflineSteamIdentity.DEFAULT_ACCOUNT_NAME,
-                            steamId64 = creds?.steamId64?.takeIf { it > 0L }
-                                ?: OfflineSteamIdentity.DEFAULT_OFFLINE_STEAM_ID,
+                        sharedRuntimePrefs(appCtx).resolveOfflineIdentity(
+                            signedInName = creds?.displayName,
+                            signedInSteamId64 = creds?.steamId64,
                         )
                     },
                 ),
@@ -329,6 +341,18 @@ class SteamPluginService : GameSourcePluginService() {
                 catalog = sharedCatalog(appCtx),
                 installStore = sharedInstallStore(appCtx),
             ).also { launchPreparerInstance = it }
+        }
+
+        @Synchronized
+        internal fun sharedCloudSyncManager(context: Context): SteamCloudSyncManager {
+            val appCtx = context.applicationContext
+            return cloudSyncInstance ?: SteamCloudSyncManager.create(
+                vault = sharedVault(appCtx),
+                prefs = sharedRuntimePrefs(appCtx),
+                sessionManager = sharedSessionManager(appCtx),
+                catalog = sharedCatalog(appCtx),
+                stateStore = SteamCloudStateStore(File(appCtx.filesDir, "cloud-state")),
+            ).also { cloudSyncInstance = it }
         }
 
         internal fun sharedVault(context: Context): AndroidKeystoreCredentialVault =

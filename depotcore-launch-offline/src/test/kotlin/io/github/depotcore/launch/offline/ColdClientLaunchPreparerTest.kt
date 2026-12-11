@@ -79,6 +79,23 @@ class ColdClientLaunchPreparerTest {
     }
 
     @Test
+    fun `OfflineSteamIdentity validates parses converts and generates SteamID64`() {
+        assertTrue(OfflineSteamIdentity.isValidSteamId64(OfflineSteamIdentity.DEFAULT_OFFLINE_STEAM_ID))
+        assertEquals(22202L, OfflineSteamIdentity.toSteam3AccountId(OfflineSteamIdentity.DEFAULT_OFFLINE_STEAM_ID))
+        assertEquals(76561198012345678L, OfflineSteamIdentity.parseSteamId64(" 76561198012345678 "))
+        assertEquals(null, OfflineSteamIdentity.parseSteamId64(""))
+        assertEquals(null, OfflineSteamIdentity.parseSteamId64("12345"))
+        assertEquals(null, OfflineSteamIdentity.parseSteamId64("76561197960265728"))
+        assertEquals(null, OfflineSteamIdentity.parseSteamId64("7656119801234567a"))
+        assertEquals("Alex Bob", OfflineSteamIdentity.sanitizeAccountName("  Alex\nBob\u0000  "))
+        assertEquals(null, OfflineSteamIdentity.sanitizeAccountName("   \r\n "))
+
+        val generated = OfflineSteamIdentity.randomOfflineSteamId64()
+        assertTrue(OfflineSteamIdentity.isValidSteamId64(generated))
+        assertTrue(OfflineSteamIdentity.toSteam3AccountId(generated) >= 100_000_000L)
+    }
+
+    @Test
     fun `downloadFromMirrors falls back past bad HTTP and bad SHA256 mirrors`() {
         val goodPayload = "verified-coldclient-archive-payload".toByteArray(Charsets.UTF_8)
         val goodSha = sha256(goodPayload)
