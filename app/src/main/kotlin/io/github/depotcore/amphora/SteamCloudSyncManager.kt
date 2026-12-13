@@ -57,11 +57,9 @@ internal interface CloudSaveAccess {
 }
 
 internal class BrokerCloudSaveAccess(private val broker: FileBroker) : CloudSaveAccess {
-    override fun stat(relPath: String): FileStat? = runCatching { broker.stat(relPath) }.getOrNull()
+    override fun stat(relPath: String): FileStat? = broker.stat(relPath)
 
-    override fun listAll(relPath: String): List<FileStat> = runCatching {
-        broker.listAll(relPath)
-    }.getOrDefault(emptyList())
+    override fun listAll(relPath: String): List<FileStat> = broker.listAll(relPath)
 
     override fun readBytes(relPath: String): ByteArray = ParcelFileDescriptor.AutoCloseInputStream(
         broker.open(relPath, ParcelFileDescriptor.MODE_READ_ONLY),

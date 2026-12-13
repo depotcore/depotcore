@@ -94,6 +94,16 @@ object CloudSyncPlanner {
         val baseEntries = base.entries.entries.associate { (k, v) ->
             SteamCloudPathMapper.normalizeKey(k) to v
         }
+        // Guard against catastrophic cloud wipe: when a persisted baseline tracked saves
+        // but local now scans completely empty (fresh prefix, reinstall, renamed EXE, or
+        // changed save root), never treat total local absence as an automatic remote delete.
+        if (baseEntries.isNotEmpty() && localByKey.isEmpty() && activeRemoteByKey.isNotEmpty()) {
+            return if (direction == CloudSyncDirection.DOWNLOAD && !base.pendingUpload) {
+                buildPullPlan(localByKey, activeRemoteByKey, mapper, unmappedRemote)
+            } else {
+                buildConflictPlan(localByKey, activeRemoteByKey, unmappedRemote)
+            }
+        }
         val remoteChanged =
             remote.currentChangeNumber > base.lastChangeNumber ||
                 !remoteMatchesBase(activeRemoteByKey, baseEntries)

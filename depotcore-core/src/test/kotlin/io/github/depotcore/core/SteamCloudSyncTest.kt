@@ -179,16 +179,37 @@ class SteamCloudSyncTest {
         assertEquals(CloudPlanStatus.EXECUTE, dlWithPending.status)
         assertEquals(1, dlWithPending.uploads.size)
 
-        // 2. Local explicitly deleted tracked file -> UPLOAD emits remoteDelete
-        val delPlan = CloudSyncPlanner.plan(
-            base,
-            emptyList(),
-            CloudRemoteChangelist(100, 10, listOf(remoteBase)),
+        // 2. Partial deliberate local delete (1 of 2 tracked files) -> UPLOAD emits remoteDelete for the removed file.
+        val key2 = "%WinMyDocuments%MyGame/slot2.dat"
+        val twoFileBase = base.copy(
+            entries = base.entries + (
+                SteamCloudPathMapper.normalizeKey(key2) to CloudTrackedEntry(
+                    cloudPath = key2,
+                    brokerRelPath = "documents/MyGame/slot2.dat",
+                    sha1Hex = "4444444444444444444444444444444444444444",
+                    size = 80,
+                    mtimeMs = 1000_000L,
+                    remoteTimestampSec = 1000,
+                )
+                ),
+        )
+        val remoteSlot2 = CloudRemoteFile(
+            key2,
+            "4444444444444444444444444444444444444444",
+            80,
+            1000,
+            CloudStoragePersistState.PERSISTED,
+        )
+        val partialDelPlan = CloudSyncPlanner.plan(
+            twoFileBase,
+            listOf(localBase),
+            CloudRemoteChangelist(100, 10, listOf(remoteBase, remoteSlot2)),
             m,
             CloudSyncDirection.UPLOAD,
         )
-        assertEquals(CloudPlanStatus.EXECUTE, delPlan.status)
-        assertEquals(listOf(key), delPlan.remoteDeletes)
+        assertEquals(CloudPlanStatus.EXECUTE, partialDelPlan.status)
+        assertTrue(partialDelPlan.uploads.isEmpty())
+        assertEquals(listOf(key2), partialDelPlan.remoteDeletes)
 
         // 3. Only remote updated -> DOWNLOAD pulls
         val pullPlan = CloudSyncPlanner.plan(
@@ -232,5 +253,117 @@ class SteamCloudSyncTest {
         )
         assertEquals(CloudPlanStatus.EXECUTE, keepRemote.status)
         assertEquals(1, keepRemote.downloads.size)
+    }
+
+    @Test
+    fun `empty local with non-empty baseline never wipes cloud and restores safely on reinstall`() {
+        val m = mapper()
+        val key1 = "%WinMyDocuments%MyGame/slot1.sav"
+        val key2 = "%WinMyDocuments%MyGame/slot2.sav"
+        val sha1 = "1111111111111111111111111111111111111111"
+        val sha2 = "2222222222222222222222222222222222222222"
+        val base = CloudSyncState(
+            appId = 100,
+            steamId64 = steamId64,
+            lastChangeNumber = 10,
+            entries = mapOf(
+                SteamCloudPathMapper.normalizeKey(key1) to CloudTrackedEntry(
+                    cloudPath = key1,
+                    brokerRelPath = "documents/MyGame/slot1.sav",
+                    sha1Hex = sha1,
+                    size = 50,
+                    mtimeMs = 1000_000L,
+                    remoteTimestampSec = 1000,
+                ),
+                SteamCloudPathMapper.normalizeKey(key2) to CloudTrackedEntry(
+                    cloudPath = key2,
+                    brokerRelPath = "documents/MyGame/slot2.sav",
+                    sha1Hex = sha2,
+                    size = 60,
+                    mtimeMs = 1000_000L,
+                    remoteTimestampSec = 1000,
+                ),
+            ),
+        )
+        val remoteSame = CloudRemoteChangelist(
+            appId = 100,
+            currentChangeNumber = 10,
+            files = listOf(
+                CloudRemoteFile(key1, sha1, 50, 1000, CloudStoragePersistState.PERSISTED),
+                CloudRemoteFile(key2, sha2, 60, 1000, CloudStoragePersistState.PERSISTED),
+            ),
+        )
+        val remoteNewer = CloudRemoteChangelist(
+            appId = 100,
+            currentChangeNumber = 12,
+            files = listOf(
+                CloudRemoteFile(
+                    key1,
+                    "3333333333333333333333333333333333333333",
+                    70,
+                    2000,
+                    CloudStoragePersistState.PERSISTED,
+                ),
+                CloudRemoteFile(key2, sha2, 60, 1000, CloudStoragePersistState.PERSISTED),
+            ),
+        )
+
+        // UPLOAD with empty local + old baseline MUST escalate to CONFLICT with zero remoteDeletes.
+        val uploadPlan = CloudSyncPlanner.plan(base, emptyList(), remoteSame, m, CloudSyncDirection.UPLOAD)
+        assertEquals(CloudPlanStatus.CONFLICT, uploadPlan.status)
+        assertTrue(uploadPlan.remoteDeletes.isEmpty())
+        assertEquals(0, uploadPlan.localSummary?.fileCount)
+        assertEquals(2, uploadPlan.remoteSummary?.fileCount)
+
+        // MANUAL with empty local + old baseline MUST escalate to CONFLICT with zero remoteDeletes.
+        val manualPlan = CloudSyncPlanner.plan(base, emptyList(), remoteSame, m, CloudSyncDirection.MANUAL)
+        assertEquals(CloudPlanStatus.CONFLICT, manualPlan.status)
+        assertTrue(manualPlan.remoteDeletes.isEmpty())
+
+        // DOWNLOAD with pendingUpload=true + empty local MUST escalate to CONFLICT (never flush remoteDeletes!).
+        val pendingDl = CloudSyncPlanner.plan(
+            base.copy(pendingUpload = true),
+            emptyList(),
+            remoteSame,
+            m,
+            CloudSyncDirection.DOWNLOAD,
+        )
+        assertEquals(CloudPlanStatus.CONFLICT, pendingDl.status)
+        assertTrue(pendingDl.remoteDeletes.isEmpty())
+
+        // DOWNLOAD with pendingUpload=false + empty local (reinstall / fresh prefix) pulls remote saves
+        // instead of silently returning UP_TO_DATE and leaving the user with empty saves.
+        val reinstallDl = CloudSyncPlanner.plan(base, emptyList(), remoteSame, m, CloudSyncDirection.DOWNLOAD)
+        assertEquals(CloudPlanStatus.EXECUTE, reinstallDl.status)
+        assertEquals(2, reinstallDl.downloads.size)
+        assertTrue(reinstallDl.remoteDeletes.isEmpty())
+
+        val reinstallNewerDl = CloudSyncPlanner.plan(base, emptyList(), remoteNewer, m, CloudSyncDirection.DOWNLOAD)
+        assertEquals(CloudPlanStatus.EXECUTE, reinstallNewerDl.status)
+        assertEquals(2, reinstallNewerDl.downloads.size)
+        assertTrue(reinstallNewerDl.remoteDeletes.isEmpty())
+
+        // Explicit user conflict resolution still works as intended.
+        val explicitWipe = CloudSyncPlanner.plan(
+            base,
+            emptyList(),
+            remoteSame,
+            m,
+            CloudSyncDirection.UPLOAD,
+            CloudSyncResolution.KEEP_LOCAL,
+        )
+        assertEquals(CloudPlanStatus.EXECUTE, explicitWipe.status)
+        assertEquals(listOf(key1, key2), explicitWipe.remoteDeletes)
+
+        val explicitRestore = CloudSyncPlanner.plan(
+            base,
+            emptyList(),
+            remoteSame,
+            m,
+            CloudSyncDirection.UPLOAD,
+            CloudSyncResolution.KEEP_REMOTE,
+        )
+        assertEquals(CloudPlanStatus.EXECUTE, explicitRestore.status)
+        assertEquals(2, explicitRestore.downloads.size)
     }
 }

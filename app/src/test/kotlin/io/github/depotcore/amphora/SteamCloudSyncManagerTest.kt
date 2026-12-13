@@ -1,6 +1,9 @@
 package io.github.depotcore.amphora
 
+import build.amphora.plugin.FileBroker
+import build.amphora.plugin.FileListPage
 import build.amphora.plugin.FileStat
+import build.amphora.plugin.IFileBroker
 import build.amphora.plugin.SyncDirection
 import build.amphora.plugin.SyncRequest
 import build.amphora.plugin.SyncResolution
@@ -25,6 +28,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -273,5 +277,73 @@ class SteamCloudSyncManagerTest {
         )
         assertEquals(SyncStatus.SKIPPED_UNSUPPORTED, res.status)
         assertNull(res.localSummary)
+    }
+
+    @Test
+    fun `BrokerCloudSaveAccess propagates broker scan errors and sync never wipes cloud on scan failure`() {
+        val failingBroker = FileBroker(
+            object : IFileBroker.Stub() {
+                override fun open(relPath: String, mode: Int) = error("unused")
+                override fun rename(fromRel: String, toRel: String) = false
+                override fun delete(relPath: String, recursive: Boolean) = false
+                override fun stat(relPath: String): FileStat = throw SecurityException("broker revoked")
+                override fun list(relPath: String, pageToken: String?, pageSize: Int): FileListPage =
+                    throw IllegalStateException("I/O error listing $relPath")
+                override fun allocatableBytes() = 0L
+            },
+        )
+        val brokerAccess = BrokerCloudSaveAccess(failingBroker)
+        assertThrows(SecurityException::class.java) { brokerAccess.stat("documents/TestGame") }
+        assertThrows(IllegalStateException::class.java) { brokerAccess.listAll("documents/TestGame") }
+
+        val steamId64 = 76561199102709678L
+        val appId = 588430
+        val vault = FakeVault(SteamCredentials("user", steamId64, "tok", personaName = "Sky"))
+        val transport = FakeCloudTransport().apply {
+            files["%WinMyDocuments%TestGame/slot1.sav"] = "cloud-save-v1".toByteArray()
+        }
+        val stateStore = SteamCloudStateStore(tmp.newFolder("state-err"))
+        val fsRoot = tmp.newFolder("broker-err")
+        val normalAccess = DirCloudSaveAccess(fsRoot)
+        val mgr = SteamCloudSyncManager(
+            vault = vault,
+            prefs = fakePrefs(SteamRuntimeMode.DIRECT),
+            transport = transport,
+            stateStore = stateStore,
+            lookupGame = { id, _ -> gameRecord(id) },
+            clock = { 10_000L },
+        )
+
+        // Establish a clean baseline first.
+        val dlReq = SyncRequest().apply {
+            sourceGameId = appId.toString()
+            direction = SyncDirection.DOWNLOAD
+            resolution = SyncResolution.AUTO
+            allowMetered = true
+        }
+        assertEquals(SyncStatus.SYNCED, mgr.sync(dlReq, normalAccess, { _, _, _, _, _, _ -> }, { false }).status)
+
+        // Now simulate a broker listAll() failure during post-session UPLOAD.
+        val failingListAccess = object : CloudSaveAccess by normalAccess {
+            override fun listAll(relPath: String): List<FileStat> =
+                throw IllegalStateException("directory unreadable: $relPath")
+        }
+        val upReq = SyncRequest().apply {
+            sourceGameId = appId.toString()
+            direction = SyncDirection.UPLOAD
+            resolution = SyncResolution.AUTO
+            allowMetered = true
+        }
+        val errRes = mgr.sync(upReq, failingListAccess, { _, _, _, _, _, _ -> }, { false })
+        assertEquals(SyncStatus.ERROR, errRes.status)
+        assertTrue("Scan error must never trigger cloud deletes", transport.lastDeletedPaths.isEmpty())
+        assertTrue("Cloud save must remain intact", "%WinMyDocuments%TestGame/slot1.sav" in transport.files)
+
+        // Now simulate a fresh prefix / reinstall where local directory is empty despite persisted baseline.
+        assertTrue(File(fsRoot, "documents/TestGame/slot1.sav").delete())
+        val uploadEmptyRes = mgr.sync(upReq, normalAccess, { _, _, _, _, _, _ -> }, { false })
+        assertEquals(SyncStatus.CONFLICT, uploadEmptyRes.status)
+        assertTrue("Empty local on UPLOAD must never wipe cloud", transport.lastDeletedPaths.isEmpty())
+        assertTrue("Cloud save must remain intact", "%WinMyDocuments%TestGame/slot1.sav" in transport.files)
     }
 }

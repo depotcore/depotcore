@@ -187,7 +187,9 @@ class SteamPluginService : GameSourcePluginService() {
 
     override fun onOpenArtwork(callerUid: Int, sourceGameId: String, kind: String): ParcelFileDescriptor? {
         requireApprovedHost(callerUid)
-        if (kind != ArtworkKind.COVER && kind != ArtworkKind.ICON && kind != ArtworkKind.HERO && kind != ARTWORK_KIND_LOGO) {
+        if (kind != ArtworkKind.COVER && kind != ArtworkKind.ICON && kind != ArtworkKind.HERO &&
+            kind != ARTWORK_KIND_LOGO
+        ) {
             return null
         }
         val appId = sourceGameId.toIntOrNull()?.takeIf { it > 0 } ?: return null
