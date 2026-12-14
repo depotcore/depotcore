@@ -14,6 +14,7 @@ class SteamPicsCache(private val cacheDir: File) {
     private val lock = Any()
     private val indexFile = File(cacheDir, "pics_index.json")
     private val index = LinkedHashMap<Int, Int>() // appId -> changeNumber
+    private var lastChangeNumber: Int = 0
 
     init {
         loadIndex()
@@ -47,6 +48,7 @@ class SteamPicsCache(private val cacheDir: File) {
             }.isSuccess
             if (wrote) {
                 index[appId] = changeNumber
+                if (changeNumber > lastChangeNumber) lastChangeNumber = changeNumber
                 indexDirty = true
             } else {
                 tmp.delete()
@@ -57,8 +59,29 @@ class SteamPicsCache(private val cacheDir: File) {
 
     fun cachedChangeNumbers(): Map<Int, Int> = synchronized(lock) { LinkedHashMap(index) }
 
+    fun lastChangeNumber(): Int = synchronized(lock) {
+        maxOf(lastChangeNumber, index.values.maxOrNull() ?: 0)
+    }
+
+    fun setLastChangeNumber(changeNumber: Int) = synchronized(lock) {
+        if (changeNumber > lastChangeNumber) {
+            lastChangeNumber = changeNumber
+            saveIndexLocked()
+        }
+    }
+
+    fun removeAll(appIds: Collection<Int>) = synchronized(lock) {
+        var dirty = false
+        for (appId in appIds) {
+            if (index.remove(appId) != null) dirty = true
+            vdfFileFor(appId).delete()
+        }
+        if (dirty) saveIndexLocked()
+    }
+
     fun clear() = synchronized(lock) {
         index.clear()
+        lastChangeNumber = 0
         if (cacheDir.exists()) {
             cacheDir.listFiles()?.forEach { it.delete() }
         }
@@ -73,6 +96,11 @@ class SteamPicsCache(private val cacheDir: File) {
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
+                if (key == LAST_CHANGE_KEY) {
+                    val cn = obj.optInt(key, 0)
+                    if (cn > lastChangeNumber) lastChangeNumber = cn
+                    continue
+                }
                 val appId = key.toIntOrNull() ?: continue
                 val cn = obj.optInt(key, -1)
                 if (cn >= 0) index[appId] = cn
@@ -83,6 +111,8 @@ class SteamPicsCache(private val cacheDir: File) {
     private fun saveIndexLocked() {
         cacheDir.mkdirs()
         val obj = JSONObject()
+        val watermark = maxOf(lastChangeNumber, index.values.maxOrNull() ?: 0)
+        if (watermark > 0) obj.put(LAST_CHANGE_KEY, watermark)
         for ((appId, cn) in index) {
             obj.put(appId.toString(), cn)
         }
@@ -92,5 +122,9 @@ class SteamPicsCache(private val cacheDir: File) {
             indexFile.writeText(obj.toString(), Charsets.UTF_8)
             tmp.delete()
         }
+    }
+
+    companion object {
+        private const val LAST_CHANGE_KEY = "_lastChangeNumber"
     }
 }

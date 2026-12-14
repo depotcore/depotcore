@@ -42,9 +42,12 @@ import java.util.concurrent.Executors
  */
 class SteamSetupActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
-    private var activeQr: SteamSessionManager.ActiveQrLogin? = null
-    private var pendingGuardCode: CompletableFuture<String>? = null
-    private var credentialsFuture: CompletableFuture<SteamCredentials>? = null
+
+    @Volatile private var activeQr: SteamSessionManager.ActiveQrLogin? = null
+
+    @Volatile private var pendingGuardCode: CompletableFuture<String>? = null
+
+    @Volatile private var credentialsFuture: CompletableFuture<SteamCredentials>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

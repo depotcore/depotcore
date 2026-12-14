@@ -75,6 +75,53 @@ class DepotCoreTest {
     }
 
     @Test
+    fun chunkCodecRejectsOversizedFramesAndZipBombs() {
+        val payload = ByteArray(1024) { 0x42 }
+        val zipBytes = buildZipFrame(payload)
+        try {
+            SteamChunkCodec.decompressPayload(zipBytes, expectedLength = 128)
+            fail("Expected IOException when ZIP payload exceeds expectedLength")
+        } catch (_: IOException) {
+            // expected
+        }
+
+        val fakeVzstd = ByteArray(8 + 1 + 15).apply {
+            this[0] = 'V'.code.toByte()
+            this[1] = 'S'.code.toByte()
+            this[2] = 'Z'.code.toByte()
+            this[3] = 'a'.code.toByte()
+            this[size - 3] = 'z'.code.toByte()
+            this[size - 2] = 's'.code.toByte()
+            this[size - 1] = 'v'.code.toByte()
+            java.nio.ByteBuffer.wrap(this).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(size - 15 + 4, SteamChunkCodec.MAX_UNCOMPRESSED_CHUNK_BYTES + 1)
+        }
+        try {
+            SteamChunkCodec.decompressPayload(fakeVzstd, expectedLength = 0)
+            fail("Expected IOException for oversized VZstd header")
+        } catch (_: IOException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun localDirectoryFileSinkRejectsTraversalAndChunkKeysIncludeOffset() {
+        val sink = LocalDirectoryFileSink(tmp.newFolder("sink-guard"))
+        for (bad in listOf("../escape.txt", "a/../../escape.txt", "/abs.txt", "a\\b.txt", "a\u0000b")) {
+            try {
+                sink.stat(bad)
+                fail("Expected SecurityException for $bad")
+            } catch (_: SecurityException) {
+                // expected
+            }
+        }
+        val sha = ByteArray(20) { 0x11 }
+        val c1 = DepotChunkSpec(sha, 0, offset = 0L, compressedLength = 4, uncompressedLength = 4)
+        val c2 = DepotChunkSpec(sha, 0, offset = 4096L, compressedLength = 4, uncompressedLength = 4)
+        assertTrue(SteamDepotDownloader.chunkDoneKey(c1) != SteamDepotDownloader.chunkDoneKey(c2))
+    }
+
+    @Test
     fun manifestCacheStoresLoadsRemovesAndTrimsRawBytes() {
         val dir = tmp.newFolder("manifest-cache")
         val cache = SteamManifestCache(dir, maxEntries = 2)

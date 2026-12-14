@@ -144,6 +144,8 @@ internal class SteamRuntimeProvisioner(
                 }
                 if (canonicalName == "steamclient64.dll") {
                     if (!sha.equals(pack.steamclient64Sha256, ignoreCase = true)) {
+                        runCatching { runtimeDir.delete("${pack.dirName}/$canonicalName", recursive = false) }
+                        runCatching { runtimeDir.delete(pack.valveStampPath, recursive = false) }
                         throw IOException("steamclient64.dll SHA-256 mismatch: $sha")
                     }
                     verifiedClient64 = true
@@ -185,29 +187,32 @@ internal class SteamRuntimeProvisioner(
                     instanceFollowRedirects = false
                     setRequestProperty("User-Agent", "DepotCore/0.3")
                 }
+                conn = next
                 val code = next.responseCode
                 if (code in 300..399) {
                     val location = next.getHeaderField("Location")
                         ?: throw IOException("Redirect without Location ($code)")
                     next.disconnect()
+                    conn = null
                     if (++redirects > 8) throw IOException("Too many redirects")
                     currentUrl = URL(URL(currentUrl), location).toString()
                     continue
                 }
                 if (code != HttpURLConnection.HTTP_OK) {
                     next.disconnect()
+                    conn = null
                     throw IOException("HTTP $code downloading runtime pack")
                 }
-                conn = next
                 break
             }
             val digest = MessageDigest.getInstance("SHA-256")
-            conn.inputStream.use { input ->
+            conn!!.inputStream.use { input ->
                 FileOutputStream(tmp).use { output ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
-                        if (n <= 0) break
+                        if (n < 0) break
+                        if (n == 0) continue
                         digest.update(buf, 0, n)
                         output.write(buf, 0, n)
                     }
@@ -260,7 +265,8 @@ internal class SteamRuntimeProvisioner(
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf)
-                    if (n <= 0) break
+                    if (n < 0) break
+                    if (n == 0) continue
                     out.write(buf, 0, n)
                 }
                 out.flush()
@@ -273,7 +279,8 @@ internal class SteamRuntimeProvisioner(
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf)
-                    if (n <= 0) break
+                    if (n < 0) break
+                    if (n == 0) continue
                     digest.update(buf, 0, n)
                     out.write(buf, 0, n)
                 }
@@ -299,7 +306,8 @@ internal class SteamRuntimeProvisioner(
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf)
-                    if (n <= 0) break
+                    if (n < 0) break
+                    if (n == 0) continue
                     digest.update(buf, 0, n)
                 }
             }

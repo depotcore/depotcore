@@ -569,8 +569,8 @@ class SteamDepotDownloader(
             val remainingChunks = ArrayList<DepotChunkSpec>()
             synchronized(completedChunksMap) {
                 for (chunk in filePlan.chunks) {
-                    val cidHex = SteamChunkCodec.hex(chunk.chunkIdSha1)
-                    if (cidHex in doneChunks) {
+                    val chunkKey = chunkDoneKey(chunk)
+                    if (chunkKey in doneChunks) {
                         bytesDoneCounter.addAndGet(chunk.uncompressedLength.toLong())
                     } else {
                         remainingChunks += chunk
@@ -584,9 +584,9 @@ class SteamDepotDownloader(
                 val lastSaveMs = AtomicLong(System.currentTimeMillis())
 
                 fun markChunkComplete(chunk: DepotChunkSpec, downloaded: Boolean) {
-                    val cidHex = SteamChunkCodec.hex(chunk.chunkIdSha1)
+                    val chunkKey = chunkDoneKey(chunk)
                     synchronized(completedChunksMap) {
-                        doneChunks += cidHex
+                        doneChunks += chunkKey
                         val count = unsavedChunks.incrementAndGet()
                         val now = System.currentTimeMillis()
                         if (count >= CHUNK_CHECKPOINT_INTERVAL || now - lastSaveMs.get() >= CHUNK_CHECKPOINT_MS) {
@@ -1019,6 +1019,9 @@ class SteamDepotDownloader(
         private const val MAX_PENDING_VERIFIES = 2
         private const val CHUNK_CHECKPOINT_INTERVAL = 24
         private const val CHUNK_CHECKPOINT_MS = 4_000L
+
+        internal fun chunkDoneKey(chunk: DepotChunkSpec): String =
+            "${chunk.offset}:${SteamChunkCodec.hex(chunk.chunkIdSha1)}"
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
         private const val SPEED_WINDOW_MS = 4_000L
         private const val WORKER_DRAIN_TIMEOUT_MS = 3_000L

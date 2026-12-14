@@ -36,6 +36,8 @@ internal class SteamLaunchPreparer(
     private val catalog: SteamCatalogRepository,
     private val installStore: SteamInstallStore? = null,
 ) {
+    private val runtimeWriteLock = Any()
+
     fun prepare(
         callerUid: Int,
         req: LaunchPrepareRequest,
@@ -165,8 +167,10 @@ internal class SteamLaunchPreparer(
                 sessionLibraryDos = libraryRootDos,
                 appId = appId,
             )
-            SteamRuntimeProvisioner.writeText(runtimeDir, "$valveDir/steamapps/libraryfolders.vdf", vdf)
-            SteamRuntimeProvisioner.writeText(runtimeDir, "$valveDir/config/libraryfolders.vdf", vdf)
+            synchronized(runtimeWriteLock) {
+                SteamRuntimeProvisioner.writeText(runtimeDir, "$valveDir/steamapps/libraryfolders.vdf", vdf)
+                SteamRuntimeProvisioner.writeText(runtimeDir, "$valveDir/config/libraryfolders.vdf", vdf)
+            }
         } catch (t: Throwable) {
             runCatching { sessionDir.delete(AUTH_FILE_REL, recursive = false) }
             throw t

@@ -19,7 +19,7 @@ object SteamCryptoInit {
     private const val TAG = "JavaSteam"
     private val initialized = AtomicBoolean(false)
 
-    fun ensureInitialized() {
+    fun ensureInitialized(enableDebugLogs: Boolean = false) {
         if (!initialized.compareAndSet(false, true)) return
         val existing = Security.getProvider(BouncyCastleProvider.PROVIDER_NAME)
         if (existing == null || existing.javaClass.name != BouncyCastleProvider::class.java.name) {
@@ -29,6 +29,7 @@ object SteamCryptoInit {
         LogManager.addListener(
             object : LogListener {
                 override fun onLog(clazz: Class<*>, message: String?, throwable: Throwable?) {
+                    if (!enableDebugLogs && !Log.isLoggable(TAG, Log.DEBUG)) return
                     val name = clazz.simpleName
                     if (throwable != null) {
                         Log.d(TAG, "[$name] $message", throwable)

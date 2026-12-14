@@ -204,9 +204,15 @@ class LocalDirectoryFileSink(private val rootDir: File, private val allocatableO
 
     private fun resolveExistingOrTarget(relPath: String): File {
         if (relPath.isEmpty()) return rootDir
+        if (relPath.indexOf('\u0000') >= 0 || relPath.startsWith("/") || relPath.contains('\\')) {
+            throw SecurityException("Illegal depot sink path: $relPath")
+        }
         var cur = rootDir
         val segments = relPath.split('/').filter { it.isNotEmpty() }
         for (seg in segments) {
+            if (seg == "." || seg == "..") {
+                throw SecurityException("Path traversal rejected in depot sink: $relPath")
+            }
             val exact = File(cur, seg)
             if (exact.exists()) {
                 cur = exact
@@ -214,6 +220,11 @@ class LocalDirectoryFileSink(private val rootDir: File, private val allocatableO
                 val matched = cur.listFiles()?.firstOrNull { it.name.equals(seg, ignoreCase = true) }
                 cur = matched ?: exact
             }
+        }
+        val rootNorm = rootDir.toPath().toAbsolutePath().normalize()
+        val targetNorm = cur.toPath().toAbsolutePath().normalize()
+        if (!targetNorm.startsWith(rootNorm)) {
+            throw SecurityException("Resolved depot sink path escapes root: $relPath")
         }
         return cur
     }

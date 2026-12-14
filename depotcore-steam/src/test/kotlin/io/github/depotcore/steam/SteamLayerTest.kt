@@ -343,6 +343,13 @@ class SteamLayerTest {
         assertEquals(999123, loaded!!.first)
         assertEquals("Portal 2", loaded.second["common"]["name"].asString())
         assertEquals(mapOf(620 to 999123), reader.cachedChangeNumbers())
+        assertEquals(999123, reader.lastChangeNumber())
+
+        reader.setLastChangeNumber(1000500)
+        reader.removeAll(listOf(620))
+        val reloaded = SteamPicsCache(dir)
+        assertNull(reloaded.get(620))
+        assertEquals(1000500, reloaded.lastChangeNumber())
     }
 
     @Test

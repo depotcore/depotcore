@@ -117,8 +117,10 @@ class SteamCatalogRepository(
 
         val (hints, allOwnedApps, pkgDepots) = hydrateEntitlements(session, force = true)
 
-        // Warm in-memory map from persistent disk PICS cache first, then fetch missing apps in batches.
+        // Warm in-memory map from persistent disk PICS cache first, check PICS changeNumber
+        // deltas so stale on-disk entries are evicted, then fetch missing/stale apps in batches.
         hydrateFromDiskCache(allOwnedApps)
+        invalidateStaleAppInfo(session, allOwnedApps, forceRefresh)
         val missingApps = synchronized(lock) {
             allOwnedApps.filter { !rawAppInfo.containsKey(it) }
         }
@@ -569,6 +571,51 @@ class SteamCatalogRepository(
             }
         }
         return allApps to allDepots
+    }
+
+    private fun invalidateStaleAppInfo(
+        session: ActiveSteamSession,
+        targetApps: Collection<Int>,
+        forceRefresh: Boolean,
+    ) {
+        if (targetApps.isEmpty() || sessionManager.hasActiveDownloads()) return
+        val since = synchronized(lock) {
+            val memMax = rawAppInfo.values.maxOfOrNull { it.first } ?: 0
+            maxOf(memMax, picsCache?.lastChangeNumber() ?: 0)
+        }
+        if (since <= 0 && !forceRefresh) return
+        val cb = try {
+            val job = session.steamApps.picsGetChangesSince(since, true, false)
+            job.timeout = PICS_TIMEOUT_MS
+            job.toFuture().get(PICS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.w(TAG, "picsGetChangesSince($since) failed: ${e.message}")
+            return
+        }
+        if (cb.currentChangeNumber > since) {
+            picsCache?.setLastChangeNumber(cb.currentChangeNumber)
+        }
+        val stale = LinkedHashSet<Int>()
+        if (cb.isRequiresFullUpdate || cb.isRequiresFullAppUpdate) {
+            if (forceRefresh) stale.addAll(targetApps)
+        } else if (cb.appChanges.isNotEmpty()) {
+            synchronized(lock) {
+                for (appId in targetApps) {
+                    val change = cb.appChanges[appId] ?: continue
+                    val cachedCn = rawAppInfo[appId]?.first ?: -1
+                    if (change.changeNumber > cachedCn) stale += appId
+                }
+            }
+        }
+        if (stale.isNotEmpty()) {
+            synchronized(lock) {
+                for (id in stale) {
+                    rawAppInfo.remove(id)
+                    gameFetchedAtMs.remove(id)
+                }
+            }
+            picsCache?.removeAll(stale)
+        }
     }
 
     private fun fetchAndCacheAppInfo(session: ActiveSteamSession, appIds: List<Int>) {

@@ -23,6 +23,9 @@ import javax.crypto.spec.SecretKeySpec
  * strict Steam Adler-32 (seed 0) and SHA-1 `chunkID` verification.
  */
 object SteamChunkCodec {
+    /** Hard upper bound on a single decompressed Steam depot chunk (guards against malformed OOM frames). */
+    const val MAX_UNCOMPRESSED_CHUNK_BYTES = 64 * 1024 * 1024
+
     private const val ADLER_MOD = 65521L
     private const val ADLER_NMAX = 5552
     private const val VZIP_HEADER_LEN = 7
@@ -38,6 +41,11 @@ object SteamChunkCodec {
     fun decodeAndVerify(chunk: DepotChunkSpec, rawEncrypted: ByteArray, depotKey: ByteArray): ByteArray {
         val chunkId = chunk.chunkIdSha1
         if (chunkId.isEmpty()) throw IOException("Missing chunkID in depot chunk")
+        if (chunk.uncompressedLength !in 0..MAX_UNCOMPRESSED_CHUNK_BYTES) {
+            throw IOException(
+                "Invalid uncompressed chunk length for ${hex(chunkId)}: ${chunk.uncompressedLength}",
+            )
+        }
         val decrypted = try {
             decryptAes256EcbCbc(rawEncrypted, depotKey)
         } catch (e: Exception) {
@@ -58,11 +66,17 @@ object SteamChunkCodec {
     }
 
     /** Decompresses a decrypted Valve chunk frame (`VSZa` Zstd, `VZ` LZMA, `PK` ZIP, or raw). */
-    fun decompressPayload(decrypted: ByteArray, expectedLength: Int): ByteArray = when {
-        isVzstd(decrypted) -> decompressVzstd(decrypted)
-        isVzip(decrypted) -> decompressVzip(decrypted)
-        isZip(decrypted) -> decompressZip(decrypted, expectedLength)
-        else -> decrypted
+    fun decompressPayload(decrypted: ByteArray, expectedLength: Int): ByteArray {
+        if (expectedLength !in 0..MAX_UNCOMPRESSED_CHUNK_BYTES) {
+            throw IOException("Invalid expected uncompressed length: $expectedLength")
+        }
+        val maxSize = if (expectedLength > 0) expectedLength else MAX_UNCOMPRESSED_CHUNK_BYTES
+        return when {
+            isVzstd(decrypted) -> decompressVzstd(decrypted, maxSize)
+            isVzip(decrypted) -> decompressVzip(decrypted, maxSize)
+            isZip(decrypted) -> decompressZip(decrypted, expectedLength, maxSize)
+            else -> decrypted
+        }
     }
 
     /** Verifies an already-decompressed chunk buffer against Steam's Adler-32 and SHA-1 `chunkID`. */
@@ -165,7 +179,7 @@ object SteamChunkCodec {
         data[2] == 0x03.toByte() &&
         data[3] == 0x04.toByte()
 
-    private fun decompressVzstd(frame: ByteArray): ByteArray {
+    private fun decompressVzstd(frame: ByteArray, maxSize: Int): ByteArray {
         val footerStart = frame.size - VZSTD_FOOTER_LEN
         if (frame[frame.size - 3] != 'z'.code.toByte() ||
             frame[frame.size - 2] != 's'.code.toByte() ||
@@ -176,7 +190,9 @@ object SteamChunkCodec {
         val bb = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
         val expectedCrc = bb.getInt(footerStart)
         val uncompressedSize = bb.getInt(footerStart + 4)
-        if (uncompressedSize < 0) throw IOException("Negative VZstd uncompressed size: $uncompressedSize")
+        if (uncompressedSize < 0 || uncompressedSize > maxSize) {
+            throw IOException("Invalid VZstd uncompressed size: $uncompressedSize (max $maxSize)")
+        }
         val compressed = frame.copyOfRange(VZSTD_HEADER_LEN, footerStart)
         val out = ByteArray(uncompressedSize)
         val written = Zstd.decompress(out, compressed)
@@ -193,7 +209,7 @@ object SteamChunkCodec {
         return out
     }
 
-    private fun decompressVzip(frame: ByteArray): ByteArray {
+    private fun decompressVzip(frame: ByteArray, maxSize: Int): ByteArray {
         val footerStart = frame.size - VZIP_FOOTER_LEN
         if (frame[frame.size - 2] != 'z'.code.toByte() || frame[frame.size - 1] != 'v'.code.toByte()) {
             throw IOException("Invalid VZip footer magic")
@@ -201,7 +217,9 @@ object SteamChunkCodec {
         val bb = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
         val expectedCrc = bb.getInt(footerStart)
         val uncompressedSize = bb.getInt(footerStart + 4)
-        if (uncompressedSize < 0) throw IOException("Negative VZip uncompressed size: $uncompressedSize")
+        if (uncompressedSize < 0 || uncompressedSize > maxSize) {
+            throw IOException("Invalid VZip uncompressed size: $uncompressedSize (max $maxSize)")
+        }
 
         val bodyStart = VZIP_HEADER_LEN + VZIP_PROPS_LEN
         val bodyLen = footerStart - bodyStart
@@ -229,15 +247,23 @@ object SteamChunkCodec {
         return out
     }
 
-    private fun decompressZip(frame: ByteArray, expectedLength: Int): ByteArray {
+    private fun decompressZip(frame: ByteArray, expectedLength: Int, maxSize: Int): ByteArray {
         ZipInputStream(ByteArrayInputStream(frame)).use { zis ->
             zis.nextEntry ?: throw IOException("Empty ZIP chunk payload")
-            val out = ByteArrayOutputStream(expectedLength.coerceAtLeast(256))
+            val initialCap = expectedLength.coerceIn(256, 4 * 1024 * 1024)
+            val out = ByteArrayOutputStream(initialCap)
             val buf = ByteArray(8192)
+            var total = 0L
             while (true) {
                 val n = zis.read(buf)
                 if (n < 0) break
-                if (n > 0) out.write(buf, 0, n)
+                if (n > 0) {
+                    total += n
+                    if (total > maxSize.toLong()) {
+                        throw IOException("ZIP chunk exceeds max uncompressed size ($maxSize)")
+                    }
+                    out.write(buf, 0, n)
+                }
             }
             return out.toByteArray()
         }
