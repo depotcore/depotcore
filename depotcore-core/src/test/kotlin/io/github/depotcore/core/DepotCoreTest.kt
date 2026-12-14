@@ -375,6 +375,39 @@ class DepotCoreTest {
         )
         assertEquals(1, targets.size)
         assertEquals(SteamBinaryArch.X86, targets.first().binaryArch)
+
+        // 7. PE header detection resolves 32-bit/64-bit EXEs with no PICS osArch or steam_api DLLs (e.g. DDLC).
+        fun makePeHeader(machine: Int): ByteArray {
+            val bytes = ByteArray(0x88)
+            bytes[0] = 'M'.code.toByte()
+            bytes[1] = 'Z'.code.toByte()
+            bytes[60] = 0x80.toByte()
+            bytes[0x80] = 'P'.code.toByte()
+            bytes[0x81] = 'E'.code.toByte()
+            bytes[0x84] = (machine and 0xFF).toByte()
+            bytes[0x85] = ((machine ushr 8) and 0xFF).toByte()
+            return bytes
+        }
+        fun readerOf(data: ByteArray): (Long, Int) -> ByteArray? = { off, len ->
+            val start = off.toInt()
+            if (start < 0 || start + len > data.size) null else data.copyOfRange(start, start + len)
+        }
+        assertEquals(SteamBinaryArch.X86, SteamLaunchResolver.detectPeBinaryArch(readerOf(makePeHeader(0x014C))))
+        assertEquals(SteamBinaryArch.X64, SteamLaunchResolver.detectPeBinaryArch(readerOf(makePeHeader(0x8664))))
+        assertEquals(SteamBinaryArch.X64, SteamLaunchResolver.detectPeBinaryArch(readerOf(makePeHeader(0xAA64))))
+        assertEquals(SteamBinaryArch.X64, SteamLaunchResolver.detectPeBinaryArch(readerOf(makePeHeader(0xA641))))
+        assertEquals(null, SteamLaunchResolver.detectPeBinaryArch(readerOf("not-a-pe".toByteArray())))
+
+        val ddlcTargets = SteamLaunchResolver.resolveLaunchTargets(
+            launchEntries = listOf(SteamLaunchEntry("DDLC.exe", null, emptyList(), "DDLC", "default", null)),
+            gameTitle = "Doki Doki Literature Club!",
+            installedFiles = listOf("DDLC.exe", "renpy/common/00start.rpy"),
+            installedDirs = setOf("renpy", "renpy/common"),
+            peArchReader = { path ->
+                if (path == "DDLC.exe") SteamLaunchResolver.detectPeBinaryArch(readerOf(makePeHeader(0x014C))) else null
+            },
+        )
+        assertEquals(SteamBinaryArch.X86, ddlcTargets.single().binaryArch)
     }
 
     @Test

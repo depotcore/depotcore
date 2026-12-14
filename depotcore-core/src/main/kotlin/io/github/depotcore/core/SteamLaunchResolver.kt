@@ -123,6 +123,33 @@ object SteamLaunchResolver {
         return null
     }
 
+    /**
+     * Reads the Windows PE COFF header `Machine` field from an installed `.exe` to determine
+     * whether it is 32-bit x86 (`0x014C`) or 64-bit (`0x8664` / `0xAA64` / `0xA641`).
+     * Returns `null` when the bytes cannot be read or are not a valid PE image.
+     */
+    fun detectPeBinaryArch(readAt: (offset: Long, length: Int) -> ByteArray?): SteamBinaryArch? {
+        val dos = readAt(0L, 64) ?: return null
+        if (dos.size < 64 || dos[0].toInt() != 0x4D || dos[1].toInt() != 0x5A) return null
+        val peOffset =
+            (dos[60].toInt() and 0xFF) or
+                ((dos[61].toInt() and 0xFF) shl 8) or
+                ((dos[62].toInt() and 0xFF) shl 16) or
+                ((dos[63].toInt() and 0xFF) shl 24)
+        if (peOffset < 0 || peOffset > 16 * 1024 * 1024) return null
+        val pe = readAt(peOffset.toLong(), 6) ?: return null
+        if (pe.size < 6) return null
+        if (pe[0].toInt() != 0x50 || pe[1].toInt() != 0x45 || pe[2].toInt() != 0 || pe[3].toInt() != 0) {
+            return null
+        }
+        val machine = (pe[4].toInt() and 0xFF) or ((pe[5].toInt() and 0xFF) shl 8)
+        return when (machine) {
+            0x014C -> SteamBinaryArch.X86
+            0x8664, 0xAA64, 0xA641 -> SteamBinaryArch.X64
+            else -> null
+        }
+    }
+
     /** Builds validated [SteamLaunchTarget] list matching existing files inside the installed directory. */
     fun resolveLaunchTargets(
         launchEntries: List<SteamLaunchEntry>,
@@ -130,6 +157,7 @@ object SteamLaunchResolver {
         installedFiles: Collection<String>,
         installedDirs: Set<String>,
         depots: List<SteamDepotSpec> = emptyList(),
+        peArchReader: ((String) -> SteamBinaryArch?)? = null,
     ): List<SteamLaunchTarget> {
         val fileByLower = LinkedHashMap<String, String>()
         for (f in installedFiles) {
@@ -163,7 +191,7 @@ object SteamLaunchResolver {
                 args = entry.args,
                 label = entry.description?.takeIf { it.isNotBlank() } ?: gameTitle,
                 primary = matched.isEmpty(),
-                binaryArch = inferBinaryArch(
+                binaryArch = peArchReader?.invoke(actualExe) ?: inferBinaryArch(
                     exeRelPath = actualExe,
                     launchEntries = launchEntries,
                     installedFiles = installedFiles,
@@ -182,7 +210,7 @@ object SteamLaunchResolver {
                 args = emptyList(),
                 label = gameTitle,
                 primary = true,
-                binaryArch = inferBinaryArch(
+                binaryArch = peArchReader?.invoke(picked) ?: inferBinaryArch(
                     exeRelPath = picked,
                     launchEntries = launchEntries,
                     installedFiles = installedFiles,

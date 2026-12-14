@@ -222,6 +222,7 @@ class SteamDepotDownloader(
                         installedFiles = existingFiles.keys,
                         installedDirs = existingDirs,
                         depots = branch.depots,
+                        peArchReader = ::readInstalledPeArch,
                     )
                     if (targets.isNotEmpty()) {
                         completeSuccessfully(
@@ -436,6 +437,7 @@ class SteamDepotDownloader(
                     installedFiles = allFilesMap.keys,
                     installedDirs = allDirsSet,
                     depots = branch.depots,
+                    peArchReader = ::readInstalledPeArch,
                 )
                 if (targets.isEmpty()) {
                     throw SteamException(
@@ -472,6 +474,12 @@ class SteamDepotDownloader(
                 endDownloadOnce()
             }
         }
+
+        private fun readInstalledPeArch(relPath: String): SteamBinaryArch? = runCatching {
+            retrySink { sink.openReadSession(relPath) }?.use { reader ->
+                SteamLaunchResolver.detectPeBinaryArch(reader::readAt)
+            }
+        }.getOrNull()
 
         private fun endDownloadOnce() {
             if (downloadEnded.compareAndSet(false, true)) {
