@@ -45,7 +45,8 @@ interface DepotDownloadHandle {
  * - Case-insensitive multi-depot path deduplication & directory casing canonicalization so Windows
  *   depots with mixed casing never split into duplicate sibling paths on Android ext4/f2fs.
  * - Explicit empty directory creation for manifest `Directory` entries.
- * - Graceful skip of unentitled optional DLC depots (`ACCESS_DENIED`) when base depots succeed.
+ * - Graceful skip of unreachable depots (`ACCESS_DENIED`), including optional DLC depots and
+ *   non-package leftovers such as press/QA builds, when at least one accessible depot remains.
  * - Single open [DepotWriteSession] per staged `.part` file + 8-way parallel small-file pipeline +
  *   async full-file SHA-1 verification/rename to eliminate tail-latency stalls between large files.
  * - Periodic mid-file chunk checkpoints (`ChunkCheckpointStore`) + manifest-level delta updates.
@@ -244,7 +245,9 @@ class SteamDepotDownloader(
                 }.ifEmpty { branch.depots }
 
                 // Resolve all required depot manifests first so total bytes/files are exact.
-                // Gracefully skip unentitled optional DLC depots (ACCESS_DENIED) if base depots succeed.
+                // Gracefully skip unreachable depots (ACCESS_DENIED) when at least one accessible
+                // depot remains. Besides optional DLC depots, AppInfo can list non-package depots
+                // (e.g. "For Press" builds) whose public/manifest key is unavailable to everyone.
                 val plans = ArrayList<DepotDownloadPlan>(depotsToProcess.size)
                 val skippedDlcIds = LinkedHashSet<Int>()
                 var firstDeniedErr: SteamException? = null
@@ -253,11 +256,11 @@ class SteamDepotDownloader(
                     try {
                         plans += depotSource.resolveDepotPlan(depot, branch.name)
                     } catch (e: SteamException) {
-                        if (e.code == SteamErrorCode.ACCESS_DENIED && depot.dlcAppId != null) {
-                            skippedDlcIds += depot.dlcAppId
+                        if (e.code == SteamErrorCode.ACCESS_DENIED) {
+                            depot.dlcAppId?.let { skippedDlcIds += it }
                             Log.w(
                                 TAG,
-                                "Skipping unentitled DLC depot ${depot.depotId} (dlcApp=${depot.dlcAppId}): ${e.message}",
+                                "Skipping inaccessible depot ${depot.depotId} (dlcApp=${depot.dlcAppId}): ${e.message}",
                             )
                             if (firstDeniedErr == null) firstDeniedErr = e
                         } else {

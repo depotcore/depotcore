@@ -255,6 +255,48 @@ class SteamLayerTest {
     }
 
     @Test
+    fun appInfoParserKeepsSystemDefinedBaseDepotsButSkipsSharedInstall() {
+        val vdf = """
+            "appinfo"
+            {
+                "common" { "name" "Portal" "type" "Game" "oslist" "windows,macos,linux" }
+                "depots"
+                {
+                    "401" { "systemdefined" "1" "manifests" { "public" { "gid" "1" "size" "4183764392" } } }
+                    "402"
+                    {
+                        "systemdefined" "1"
+                        "config" { "oslist" "windows" }
+                        "manifests" { "public" { "gid" "2" "size" "163282082" } }
+                    }
+                    "403"
+                    {
+                        "systemdefined" "1"
+                        "config" { "oslist" "macos" }
+                        "manifests" { "public" { "gid" "3" "size" "100" } }
+                    }
+                    "228988"
+                    {
+                        "sharedinstall" "1"
+                        "depotfromapp" "228980"
+                        "config" { "oslist" "windows" }
+                        "manifests" { "public" { "gid" "4" "size" "100" } }
+                    }
+                    "branches" { "public" { "buildid" "1" } }
+                }
+            }
+        """.trimIndent()
+        val parsed = SteamAppInfoParser.parseAppInfo(
+            appId = 400,
+            changeNumber = 1,
+            root = KeyValue.loadFromString(vdf)!!,
+            ownedAppIds = setOf(400),
+            ownedDepotIds = emptySet(),
+        )!!
+        assertEquals(setOf(401, 402), parsed.defaultBranch!!.depots.map { it.depotId }.toSet())
+    }
+
+    @Test
     fun appInfoParserSelectsLanguagesIndependentlyForBaseAndDlcDepots() {
         val vdf = """
             "appinfo"

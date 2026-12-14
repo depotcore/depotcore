@@ -500,6 +500,54 @@ class DepotCoreTest {
     }
 
     @Test
+    fun downloaderSkipsInaccessibleNonDlcDepotWhenBaseDepotSucceeds() {
+        val gameDir = tmp.newFolder("press-depot-game")
+        val checkpointsDir = tmp.newFolder("press-depot-ckpt")
+        val exeBytes = "MZpress-depot-retail-exe".repeat(40).toByteArray(Charsets.UTF_8)
+        val retailDepot = buildMockDepotPlan(
+            depotId = 588651,
+            appId = 588650,
+            manifestGid = 6188834083785799549L,
+            files = mapOf("deadcells.exe" to exeBytes),
+            chunkSize = 512,
+        )
+        val source = FakeDepotSource(
+            initial = mapOf((588651 to 6188834083785799549L) to retailDepot),
+            // No public key exists for the "For Press" depot 1046441; it is not flagged DLC.
+            deniedDepots = setOf(1046441),
+        )
+        val branch = SteamBranchSpec(
+            name = "public",
+            buildId = "1",
+            isDefault = true,
+            depots = listOf(
+                SteamDepotSpec(1046441, 588650, 5312714623313642557L, 2088571210L, 1936868288L),
+                SteamDepotSpec(588651, 588650, 6188834083785799549L, exeBytes.size.toLong(), 0L),
+            ),
+        )
+        val game = mockGame(588650, "Dead Cells", branch, "deadcells.exe", null)
+        val taskExec = Executors.newCachedThreadPool()
+        val chunkExec = Executors.newFixedThreadPool(2)
+        val downloader = SteamDepotDownloader(
+            taskExecutor = taskExec,
+            chunkExecutor = chunkExec,
+            depotSource = source,
+            checkpointStore = FileChunkCheckpointStore(checkpointsDir),
+            maxConcurrentChunks = 2,
+        )
+        try {
+            val listener = RecordingListener()
+            downloader.start("t-press", game, branch, LocalDirectoryFileSink(gameDir), listener)
+            val result = listener.awaitResult()
+            assertEquals("deadcells.exe", result.launchTargets.first().exeRelPath)
+            assertArrayEquals(exeBytes, File(gameDir, "deadcells.exe").readBytes())
+        } finally {
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
+    @Test
     fun downloaderTruncatesStaleLargerPartFilesOnSingleAndMultiChunkPaths() {
         val gameDir = tmp.newFolder("stale-part-game")
         val checkpointsDir = tmp.newFolder("stale-part-ckpt")

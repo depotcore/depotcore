@@ -23,7 +23,7 @@ import java.util.Locale
  * - Filters `common.type` to playable `"game"` / `"demo"` entries.
  * - Filters mutually exclusive `osarch` depots (`"64"` preferred over `"32"`, falling back to `"32"`
  *   when a title only ships 32-bit depots) so 32-bit and 64-bit binaries never overwrite each other.
- * - Handles `depotfromapp` references, skips `sharedinstall` / `systemdefined` redistributables, and
+ * - Handles `depotfromapp` references, skips `sharedinstall` redistributables, and
  *   strictly checks both `depot.dlcappid` and `extended.listofdlc` against account entitlements.
  * - Resolves localized hashed artwork from `common.library_assets_full` before legacy CDN fallbacks.
  */
@@ -363,8 +363,10 @@ object SteamAppInfoParser {
             if (!seenDepotIds.add(depotId)) continue
 
             // Skip Steam shared redistributables (VC++/DirectX/etc., e.g. app 228980).
+            // `systemdefined` alone is not a skip signal: Valve Source titles (Portal 2, TF2, ...)
+            // mark their actual base-game depots `systemdefined`; only the `sharedinstall` /
+            // `depotfromapp` pair identifies redistributable payloads.
             if (child["sharedinstall"].asBoolean(false)) continue
-            if (child["systemdefined"].asBoolean(false)) continue
 
             val config = child["config"]
             if (config["lowviolence"].asBoolean(false)) continue
