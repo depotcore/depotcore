@@ -122,4 +122,42 @@ class SteamCloudClientTest {
         assertEquals("Migrated", overrides[0].addPath)
         assertEquals(listOf("OldDir" to "NewDir"), overrides[0].pathReplacements)
     }
+
+    @Test
+    fun `SteamAppInfoParser extracts ufs savefiles with siblings`() {
+        val saveFiles = KeyValue("savefiles").apply {
+            children += KeyValue("0").apply {
+                children += KeyValue("root", "gameinstall")
+                children += KeyValue("path", "portal/SAVE")
+                children += KeyValue("pattern", "*.sav")
+                children += KeyValue("siblings", "tga")
+                children += KeyValue("platforms").apply {
+                    children += KeyValue("1", "Windows")
+                }
+            }
+            children += KeyValue("1").apply {
+                children += KeyValue("root", "WinMyDocuments")
+                children += KeyValue("path", "Quake4")
+                children += KeyValue("pattern", "*.save")
+                children += KeyValue("siblings", ".TXT; *.tga ; tga")
+                children += KeyValue("recursive", "1")
+            }
+            children += KeyValue("2").apply {
+                children += KeyValue("root", "MacDocuments")
+                children += KeyValue("path", "MacOnly")
+                children += KeyValue("pattern", "*.sav")
+                children += KeyValue("platforms").apply {
+                    children += KeyValue("1", "MacOS")
+                }
+            }
+        }
+        val parsed = SteamAppInfoParser.parseSaveFiles(saveFiles)
+        assertEquals(2, parsed.size)
+        assertEquals("gameinstall", parsed[0].root)
+        assertEquals("portal/SAVE", parsed[0].path)
+        assertEquals("*.sav", parsed[0].pattern)
+        assertEquals(listOf("tga"), parsed[0].siblings)
+        assertEquals(listOf("txt", "tga"), parsed[1].siblings)
+        assertEquals(true, parsed[1].recursive)
+    }
 }

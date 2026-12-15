@@ -13,6 +13,8 @@ data class ResolvedCloudScanRule(
     /** Filename glob pattern (e.g. `*.sav`, `*`). */
     val pattern: String,
     val recursive: Boolean,
+    /** Companion file extensions (lowercased, without leading dot, e.g. `["tga", "txt"]`). */
+    val siblings: List<String> = emptyList(),
     /** True when this rule maps `ISteamRemoteStorage` (`root = 0`, no `%...%` prefix). */
     val isRemoteStorage: Boolean = false,
 ) {
@@ -97,6 +99,35 @@ class SteamCloudPathMapper(
         return globMatches(cleanPattern.lowercase(Locale.ROOT), fileName.lowercase(Locale.ROOT))
     }
 
+    /**
+     * Returns true when [fileName] matches a companion extension declared in [rule].siblings
+     * paired with [rule].pattern's stem (e.g. `*.sav` + `tga` matches `*.tga`).
+     */
+    fun matchesSiblingPattern(fileName: String, rule: ResolvedCloudScanRule): Boolean {
+        if (rule.siblings.isEmpty()) return false
+        val cleanPattern = rule.pattern.trim().ifEmpty { "*" }
+        val stemPattern = cleanPattern.substringBeforeLast('.', missingDelimiterValue = cleanPattern)
+        val lowerName = fileName.lowercase(Locale.ROOT)
+        return rule.siblings.any { ext -> globMatches("${stemPattern.lowercase(Locale.ROOT)}.$ext", lowerName) }
+    }
+
+    /**
+     * Returns true when [candidateFileName] is a companion file for one of [primaryStemsLower]
+     * in the same directory under [rule].siblings.
+     */
+    fun isSiblingOf(
+        candidateFileName: String,
+        primaryStemsLower: Set<String>,
+        rule: ResolvedCloudScanRule,
+    ): Boolean {
+        if (rule.siblings.isEmpty() || primaryStemsLower.isEmpty()) return false
+        val dot = candidateFileName.lastIndexOf('.')
+        if (dot <= 0 || dot == candidateFileName.lastIndex) return false
+        val stem = candidateFileName.substring(0, dot).lowercase(Locale.ROOT)
+        val ext = candidateFileName.substring(dot + 1).lowercase(Locale.ROOT)
+        return stem in primaryStemsLower && ext in rule.siblings
+    }
+
     /** Returns true when [brokerRelPath] falls under any active local scan rule (safe for local delete). */
     fun matchesAnyScanRule(brokerRelPath: String): Boolean {
         val norm = brokerRelPath.replace('\\', '/').trim('/')
@@ -107,7 +138,7 @@ class SteamCloudPathMapper(
             val remainder = norm.substring(scanDir.length + 1)
             if (!rule.recursive && '/' in remainder) continue
             val fileName = remainder.substringAfterLast('/')
-            if (matchesPattern(fileName, rule.pattern)) return true
+            if (matchesPattern(fileName, rule.pattern) || matchesSiblingPattern(fileName, rule)) return true
         }
         return false
     }
@@ -141,6 +172,7 @@ class SteamCloudPathMapper(
                 subPath = safeSub,
                 pattern = rule.pattern?.trim()?.takeIf { it.isNotEmpty() } ?: "*",
                 recursive = rule.recursive,
+                siblings = normalizeSiblingExtensions(rule.siblings),
                 isRemoteStorage = false,
             )
         }
@@ -171,6 +203,26 @@ class SteamCloudPathMapper(
 
     companion object {
         private const val INDIVIDUAL_STEAM_ID64_BASE = 76561197960265728L
+
+        /** Returns lowercased filename stem (before the last dot, or the whole name if no dot). */
+        fun fileStemLower(fileName: String): String {
+            val dot = fileName.lastIndexOf('.')
+            return (if (dot > 0) fileName.substring(0, dot) else fileName).lowercase(Locale.ROOT)
+        }
+
+        private fun normalizeSiblingExtensions(raw: List<String>): List<String> {
+            if (raw.isEmpty()) return emptyList()
+            val out = LinkedHashSet<String>()
+            for (item in raw) {
+                for (token in item.split(';', ',')) {
+                    val cleaned = token.trim().trimStart('*', '.').lowercase(Locale.ROOT)
+                    if (cleaned.isEmpty()) continue
+                    if ('/' in cleaned || '\\' in cleaned || '*' in cleaned || '?' in cleaned) continue
+                    out += cleaned
+                }
+            }
+            return out.toList()
+        }
 
         /** Joins Valve's `path_prefixes[idx]` + `file_name` into one canonical cloud path. */
         fun combineChangelistPath(prefix: String?, fileName: String): String {

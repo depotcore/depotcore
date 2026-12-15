@@ -92,6 +92,8 @@ data class SteamSaveFileRule(
     val path: String,
     val pattern: String? = null,
     val recursive: Boolean = false,
+    /** Companion file extensions from `ufs.savefiles.<n>.siblings` (lowercased, without leading dot). */
+    val siblings: List<String> = emptyList(),
 )
 
 /** Steam Cloud `ufs.rootoverrides` entry remapping a root for a specific OS. */

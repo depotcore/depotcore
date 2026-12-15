@@ -366,4 +366,36 @@ class SteamCloudSyncTest {
         assertEquals(CloudPlanStatus.EXECUTE, explicitRestore.status)
         assertEquals(2, explicitRestore.downloads.size)
     }
+
+    @Test
+    fun `matches star-dot-star wildcard and sibling companion extensions`() {
+        val m = mapper(
+            rules = listOf(
+                SteamSaveFileRule(
+                    root = "gameinstall",
+                    path = "portal/SAVE",
+                    pattern = "*.sav",
+                    recursive = false,
+                    siblings = listOf("tga", ".TXT"),
+                ),
+            ),
+            remoteDir = null,
+        )
+        // Windows *.* matches both files with extensions and extensionless files.
+        assertTrue(m.matchesPattern("autosave.sav", "*.*"))
+        assertTrue(m.matchesPattern("SETTINGS", "*.*"))
+
+        val rule = m.scanRules.single()
+        assertEquals(listOf("tga", "txt"), rule.siblings)
+        assertTrue(m.matchesAnyScanRule("game/portal/SAVE/autosave.sav"))
+        assertTrue(m.matchesAnyScanRule("game/portal/SAVE/autosave.tga"))
+        assertTrue(m.matchesAnyScanRule("game/portal/SAVE/autosave.TXT"))
+        assertFalse(m.matchesAnyScanRule("game/portal/SAVE/autosave.png"))
+
+        val stems = setOf(SteamCloudPathMapper.fileStemLower("autosave.sav"))
+        assertTrue(m.isSiblingOf("autosave.TGA", stems, rule))
+        assertTrue(m.isSiblingOf("autosave.txt", stems, rule))
+        assertFalse(m.isSiblingOf("stray.tga", stems, rule))
+        assertFalse(m.isSiblingOf("autosave.png", stems, rule))
+    }
 }

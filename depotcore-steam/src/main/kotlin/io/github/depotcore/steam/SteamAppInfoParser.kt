@@ -196,9 +196,36 @@ object SteamAppInfoParser {
             val path = child["path"].asString()?.trim().orEmpty()
             val pattern = child["pattern"].asString()?.trim()?.takeIf { it.isNotEmpty() }
             val recursive = child["recursive"].asBoolean(false)
-            out += SteamSaveFileRule(root = rootName, path = path, pattern = pattern, recursive = recursive)
+            val siblings = parseSiblingExtensions(child["siblings"])
+            out += SteamSaveFileRule(
+                root = rootName,
+                path = path,
+                pattern = pattern,
+                recursive = recursive,
+                siblings = siblings,
+            )
         }
         return out
+    }
+
+    internal fun parseSiblingExtensions(node: KeyValue): List<String> {
+        if (node === KeyValue.INVALID) return emptyList()
+        val rawValues =
+            if (node.children.isNotEmpty()) {
+                node.children.mapNotNull { it.asString() }
+            } else {
+                listOfNotNull(node.asString())
+            }
+        val out = LinkedHashSet<String>()
+        for (raw in rawValues) {
+            for (token in raw.split(';', ',')) {
+                val cleaned = token.trim().trimStart('*', '.').lowercase(Locale.ROOT)
+                if (cleaned.isEmpty()) continue
+                if ('/' in cleaned || '\\' in cleaned || '*' in cleaned || '?' in cleaned) continue
+                out += cleaned
+            }
+        }
+        return out.toList()
     }
 
     /** Extracts Steam Cloud storage quota (`ufs.quota` / `ufs.maxnumfiles`). */

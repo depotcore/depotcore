@@ -346,4 +346,73 @@ class SteamCloudSyncManagerTest {
         assertTrue("Empty local on UPLOAD must never wipe cloud", transport.lastDeletedPaths.isEmpty())
         assertTrue("Cloud save must remain intact", "%WinMyDocuments%TestGame/slot1.sav" in transport.files)
     }
+
+    @Test
+    fun `syncs paired sibling files while ignoring unpaired files with same extension`() {
+        val steamId64 = 76561199102709678L
+        val appId = 400 // Portal: *.sav + siblings "tga"
+        val vault = FakeVault(SteamCredentials("user", steamId64, "tok", personaName = "Sky"))
+        val transport = FakeCloudTransport()
+        val stateStore = SteamCloudStateStore(tmp.newFolder("state-siblings"))
+        val fsRoot = tmp.newFolder("broker-siblings")
+        val saveDir = File(fsRoot, "game/portal/SAVE").apply { mkdirs() }
+        File(saveDir, "autosave.sav").writeText("save-v1")
+        File(saveDir, "autosave.tga").writeText("thumb-v1")
+        File(saveDir, "autosave.txt").writeText("meta-v1")
+        File(saveDir, "unpaired.tga").writeText("should-not-upload")
+
+        val portalRecord = gameRecord(appId).copy(
+            cloudSavePaths = listOf(
+                SteamSaveFileRule(
+                    root = "gameinstall",
+                    path = "portal/SAVE",
+                    pattern = "*.sav",
+                    recursive = false,
+                    siblings = listOf("tga", "txt"),
+                ),
+            ),
+        )
+        val access = DirCloudSaveAccess(fsRoot)
+        val mgr = SteamCloudSyncManager(
+            vault = vault,
+            prefs = fakePrefs(SteamRuntimeMode.DIRECT),
+            transport = transport,
+            stateStore = stateStore,
+            lookupGame = { _, _ -> portalRecord },
+            clock = { 20_000L },
+        )
+
+        val upReq = SyncRequest().apply {
+            sourceGameId = appId.toString()
+            direction = SyncDirection.UPLOAD
+            resolution = SyncResolution.AUTO
+            allowMetered = true
+        }
+        val upRes = mgr.sync(upReq, access, { _, _, _, _, _, _ -> }, { false })
+        assertEquals(SyncStatus.SYNCED, upRes.status)
+        assertEquals(3, upRes.uploadedFiles)
+        assertEquals(
+            setOf(
+                "%gameinstall%portal/SAVE/autosave.sav",
+                "%gameinstall%portal/SAVE/autosave.tga",
+                "%gameinstall%portal/SAVE/autosave.txt",
+            ),
+            transport.files.keys,
+        )
+        assertFalse("%gameinstall%portal/SAVE/unpaired.tga" in transport.files)
+
+        // Add second save + remove autosave.sav -> autosave.tga/txt become unpaired and are deleted from cloud.
+        File(saveDir, "quick.sav").writeText("quick-v1")
+        File(saveDir, "quick.tga").writeText("quick-thumb")
+        assertTrue(File(saveDir, "autosave.sav").delete())
+        val upRes2 = mgr.sync(upReq, access, { _, _, _, _, _, _ -> }, { false })
+        assertEquals(SyncStatus.SYNCED, upRes2.status)
+        assertEquals(
+            setOf(
+                "%gameinstall%portal/SAVE/quick.sav",
+                "%gameinstall%portal/SAVE/quick.tga",
+            ),
+            transport.files.keys,
+        )
+    }
 }

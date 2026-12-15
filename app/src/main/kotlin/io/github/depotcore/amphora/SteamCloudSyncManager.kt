@@ -477,6 +477,7 @@ internal class SteamCloudSyncManager(
         out: MutableMap<String, CloudLocalFile>,
     ) {
         val entries = access.listAll(dirPath)
+        val regularFiles = ArrayList<Pair<FileStat, String>>()
         for (entry in entries) {
             if (isCancelled()) throw CloudSyncCancelledException()
             val rel = entry.relPath.orEmpty()
@@ -489,19 +490,45 @@ internal class SteamCloudSyncManager(
                 continue
             }
             if (isScratchFile(name)) continue
-            if (!mapper.matchesPattern(name, rule.pattern)) continue
-            val cloudPath = mapper.brokerPathToCloudPath(rel, rule) ?: continue
-            val key = SteamCloudPathMapper.normalizeKey(cloudPath)
-            if (key in out) continue
-            val (sha1, size) = access.hashAndSize(rel)
-            out[key] = CloudLocalFile(
-                cloudPath = cloudPath,
-                brokerRelPath = rel,
-                sha1Hex = sha1,
-                size = size,
-                mtimeMs = entry.mtimeMs.coerceAtLeast(0L),
-            )
+            regularFiles += entry to name
         }
+
+        val matchedStems = if (rule.siblings.isNotEmpty()) HashSet<String>() else null
+        for ((entry, name) in regularFiles) {
+            if (isCancelled()) throw CloudSyncCancelledException()
+            if (!mapper.matchesPattern(name, rule.pattern)) continue
+            matchedStems?.add(SteamCloudPathMapper.fileStemLower(name))
+            recordLocalFile(access, mapper, entry, rule, out)
+        }
+
+        if (matchedStems != null && matchedStems.isNotEmpty()) {
+            for ((entry, name) in regularFiles) {
+                if (isCancelled()) throw CloudSyncCancelledException()
+                if (!mapper.isSiblingOf(name, matchedStems, rule)) continue
+                recordLocalFile(access, mapper, entry, rule, out)
+            }
+        }
+    }
+
+    private fun recordLocalFile(
+        access: CloudSaveAccess,
+        mapper: SteamCloudPathMapper,
+        entry: FileStat,
+        rule: ResolvedCloudScanRule,
+        out: MutableMap<String, CloudLocalFile>,
+    ) {
+        val rel = entry.relPath.orEmpty()
+        val cloudPath = mapper.brokerPathToCloudPath(rel, rule) ?: return
+        val key = SteamCloudPathMapper.normalizeKey(cloudPath)
+        if (key in out) return
+        val (sha1, size) = access.hashAndSize(rel)
+        out[key] = CloudLocalFile(
+            cloudPath = cloudPath,
+            brokerRelPath = rel,
+            sha1Hex = sha1,
+            size = size,
+            mtimeMs = entry.mtimeMs.coerceAtLeast(0L),
+        )
     }
 
     private fun isScratchFile(name: String): Boolean {
