@@ -48,19 +48,47 @@ android {
         }
     }
 
+    val releaseKsPath = System.getenv("DEPOTCORE_KEYSTORE_PATH")
+    val releaseKsPass = System.getenv("DEPOTCORE_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("DEPOTCORE_KEY_ALIAS")
+    val releaseKeyPass = System.getenv("DEPOTCORE_KEY_PASSWORD")
+    val hasReleaseSigning =
+        !releaseKsPath.isNullOrBlank() &&
+            file(releaseKsPath).isFile &&
+            !releaseKsPass.isNullOrBlank() &&
+            !releaseKeyAlias.isNullOrBlank() &&
+            !releaseKeyPass.isNullOrBlank()
+    val requireReleaseSigning =
+        providers.gradleProperty("amphora.requireReleaseSigning").orNull == "true"
+    if (requireReleaseSigning && !hasReleaseSigning) {
+        error(
+            "amphora.requireReleaseSigning=true requires DEPOTCORE_KEYSTORE_PATH (existing file), " +
+                "DEPOTCORE_KEYSTORE_PASSWORD, DEPOTCORE_KEY_ALIAS, and DEPOTCORE_KEY_PASSWORD.",
+        )
+    }
+
     signingConfigs {
-        val ksPath = System.getenv("DEPOTCORE_KEYSTORE_PATH")
-        if (!ksPath.isNullOrBlank() && file(ksPath).isFile) {
+        // Committed public-credential debug keystore so debug builds share one signature across machines.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("DEPOTCORE_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("DEPOTCORE_KEY_ALIAS")
-                keyPassword = System.getenv("DEPOTCORE_KEY_PASSWORD")
+                storeFile = file(releaseKsPath!!)
+                storePassword = releaseKsPass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
             }
         }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
