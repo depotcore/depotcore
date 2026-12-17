@@ -115,11 +115,7 @@ class SteamCloudPathMapper(
      * Returns true when [candidateFileName] is a companion file for one of [primaryStemsLower]
      * in the same directory under [rule].siblings.
      */
-    fun isSiblingOf(
-        candidateFileName: String,
-        primaryStemsLower: Set<String>,
-        rule: ResolvedCloudScanRule,
-    ): Boolean {
+    fun isSiblingOf(candidateFileName: String, primaryStemsLower: Set<String>, rule: ResolvedCloudScanRule): Boolean {
         if (rule.siblings.isEmpty() || primaryStemsLower.isEmpty()) return false
         val dot = candidateFileName.lastIndexOf('.')
         if (dot <= 0 || dot == candidateFileName.lastIndex) return false

@@ -18,6 +18,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -730,7 +731,291 @@ class DepotCoreTest {
         }
     }
 
+    @Test
+    fun pipelineKeepsChunksSaturatedAcrossFilesAndFinalizesEachFileOnce() {
+        val rnd = java.util.Random(42)
+        val files = LinkedHashMap<String, ByteArray>()
+        files["Game.exe"] = ByteArray(300).also(rnd::nextBytes)
+        repeat(12) { i -> files["data/pak$i.bin"] = ByteArray(2100 + i * 17).also(rnd::nextBytes) }
+        repeat(40) { i -> files["cfg/small$i.ini"] = ByteArray(100 + i).also(rnd::nextBytes) }
+        files["empty.txt"] = ByteArray(0)
+        val bundle = buildMockDepotPlan(depotId = 7001, appId = 7000, manifestGid = 1L, files = files, chunkSize = 1024)
+        val multiChunkHexes = bundle.plan.files.filter { it.chunks.size > 1 }
+            .flatMapTo(HashSet()) { f -> f.chunks.map { SteamChunkCodec.hex(it.chunkIdSha1) } }
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val source = object : SteamDepotSource {
+            override fun resolveDepotPlan(depot: SteamDepotSpec, branchName: String) = bundle.plan
+
+            override fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec): ByteArray {
+                val hex = SteamChunkCodec.hex(chunk.chunkIdSha1)
+                if (hex !in multiChunkHexes) return bundle.chunksByHex.getValue(hex).copyOf()
+                val now = active.incrementAndGet()
+                maxActive.accumulateAndGet(now, ::maxOf)
+                try {
+                    Thread.sleep(15)
+                    return bundle.chunksByHex.getValue(hex).copyOf()
+                } finally {
+                    active.decrementAndGet()
+                }
+            }
+        }
+        val gameDir = tmp.newFolder("pipeline-game")
+        val sink = CountingSink(LocalDirectoryFileSink(gameDir))
+        val branch = singleDepotBranch(7001, 7000, bundle)
+        val game = mockGame(7000, "Pipeline", branch, "Game.exe", null)
+        val taskExec = Executors.newSingleThreadExecutor()
+        val chunkExec = Executors.newFixedThreadPool(16)
+        try {
+            val downloader = SteamDepotDownloader(
+                taskExecutor = taskExec,
+                chunkExecutor = chunkExec,
+                depotSource = source,
+                checkpointStore = FileChunkCheckpointStore(tmp.newFolder("pipeline-ckpt")),
+                maxConcurrentChunks = 6,
+            )
+            val listener = RecordingListener()
+            downloader.start("t-pipeline", game, branch, sink, listener)
+            listener.awaitResult()
+
+            for ((path, content) in files) {
+                assertArrayEquals(path, content, File(gameDir, path).readBytes())
+            }
+            val nonEmpty = files.filterValues { it.isNotEmpty() }.keys
+            assertEquals(nonEmpty, sink.renames.keys)
+            assertTrue("Every file must be finalized exactly once", sink.renames.values.all { it.get() == 1 })
+            assertEquals(0, sink.openSessions.get())
+            assertTrue(
+                "Chunk downloads must overlap across files (max=${maxActive.get()})",
+                maxActive.get() > 3,
+            )
+            assertFalse(File(gameDir, SteamDepotDownloader.STAGING_ROOT).exists())
+            assertEquals(DepotDownloadStatus.VERIFYING, listener.statuses.last())
+            val last = listener.progress.last()
+            assertEquals(last.bytesTotal, last.bytesDone)
+            assertEquals(files.size, last.filesDone)
+        } finally {
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun downloaderReportsVerifyingWhileFinalizingAfterAllChunksLand() {
+        val rnd = java.util.Random(7)
+        val files = linkedMapOf(
+            "Game.exe" to ByteArray(200).also(rnd::nextBytes),
+            "big.bin" to ByteArray(4 * 1024).also(rnd::nextBytes),
+        )
+        val bundle = buildMockDepotPlan(depotId = 7101, appId = 7100, manifestGid = 1L, files = files, chunkSize = 1024)
+        val source = FakeDepotSource(initial = mapOf((7101 to 1L) to bundle))
+        val gameDir = tmp.newFolder("verifying-game")
+        val shaGate = CountDownLatch(1)
+        val sink = CountingSink(LocalDirectoryFileSink(gameDir), partShaGate = shaGate)
+        val branch = singleDepotBranch(7101, 7100, bundle)
+        val game = mockGame(7100, "Verifying", branch, "Game.exe", null)
+        val taskExec = Executors.newSingleThreadExecutor()
+        val chunkExec = Executors.newFixedThreadPool(4)
+        try {
+            val downloader = SteamDepotDownloader(
+                taskExecutor = taskExec,
+                chunkExecutor = chunkExec,
+                depotSource = source,
+                checkpointStore = FileChunkCheckpointStore(tmp.newFolder("verifying-ckpt")),
+                maxConcurrentChunks = 4,
+            )
+            val listener = RecordingListener()
+            val handle = downloader.start("t-verifying", game, branch, sink, listener)
+
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (handle.currentStatus() != DepotDownloadStatus.VERIFYING && System.currentTimeMillis() < deadline) {
+                Thread.sleep(5)
+            }
+            assertEquals(DepotDownloadStatus.VERIFYING, handle.currentStatus())
+            assertTrue(DepotDownloadStatus.RUNNING in listener.statuses)
+            assertEquals(DepotDownloadStatus.VERIFYING, listener.statuses.last())
+            assertFalse(handle.isTerminal())
+            val atVerify = listener.progress.last()
+            assertEquals(atVerify.bytesTotal, atVerify.bytesDone)
+            assertEquals(1, atVerify.filesDone)
+
+            shaGate.countDown()
+            listener.awaitResult()
+            assertEquals(DepotDownloadStatus.DONE, handle.currentStatus())
+            assertEquals(files.size, listener.progress.last().filesDone)
+            assertArrayEquals(files.getValue("big.bin"), File(gameDir, "big.bin").readBytes())
+        } finally {
+            shaGate.countDown()
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun pipelineCancellationClosesAllSessionsAndStopsScheduling() {
+        val rnd = java.util.Random(11)
+        val files = LinkedHashMap<String, ByteArray>()
+        files["Game.exe"] = ByteArray(200).also(rnd::nextBytes)
+        repeat(8) { i -> files["data/pak$i.bin"] = ByteArray(3000 + i).also(rnd::nextBytes) }
+        val bundle = buildMockDepotPlan(depotId = 7201, appId = 7200, manifestGid = 1L, files = files, chunkSize = 1024)
+        val started = CountDownLatch(4)
+        val gate = CountDownLatch(1)
+        val downloads = AtomicInteger(0)
+        val source = object : SteamDepotSource {
+            override fun resolveDepotPlan(depot: SteamDepotSpec, branchName: String) = bundle.plan
+
+            override fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec) =
+                downloadChunk(plan, chunk) { false }
+
+            override fun downloadChunk(
+                plan: DepotDownloadPlan,
+                chunk: DepotChunkSpec,
+                isCancelled: () -> Boolean,
+            ): ByteArray {
+                downloads.incrementAndGet()
+                started.countDown()
+                gate.await(5, TimeUnit.SECONDS)
+                if (isCancelled()) throw java.util.concurrent.CancellationException("cancelled")
+                return bundle.chunksByHex.getValue(SteamChunkCodec.hex(chunk.chunkIdSha1)).copyOf()
+            }
+        }
+        val gameDir = tmp.newFolder("cancel-game")
+        val sink = CountingSink(LocalDirectoryFileSink(gameDir))
+        val checkpoints = FileChunkCheckpointStore(tmp.newFolder("cancel-ckpt"))
+        val branch = singleDepotBranch(7201, 7200, bundle)
+        val game = mockGame(7200, "Cancel", branch, "Game.exe", null)
+        val taskExec = Executors.newSingleThreadExecutor()
+        val chunkExec = Executors.newFixedThreadPool(8)
+        try {
+            val downloader = SteamDepotDownloader(
+                taskExecutor = taskExec,
+                chunkExecutor = chunkExec,
+                depotSource = source,
+                checkpointStore = checkpoints,
+                maxConcurrentChunks = 4,
+            )
+            val listener = RecordingListener()
+            val handle = downloader.start("t-cancel", game, branch, sink, listener)
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            handle.cancel()
+            gate.countDown()
+            assertTrue(listener.awaitTerminal())
+            assertTrue(listener.cancelled)
+            chunkExec.shutdown()
+            assertTrue(chunkExec.awaitTermination(5, TimeUnit.SECONDS))
+
+            assertEquals(0, sink.openSessions.get())
+            val totalChunks = bundle.plan.files.sumOf { it.chunks.size }
+            assertTrue("Scheduling must stop after cancel (${downloads.get()})", downloads.get() < totalChunks)
+            assertTrue(sink.renames.keys.none { it.startsWith("data/") })
+            assertTrue(checkpoints.loadCompletedChunks("t-cancel").isEmpty())
+        } finally {
+            gate.countDown()
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun pipelineFailureCheckpointsPartialFilesAndResumeDownloadsOnlyMissingChunks() {
+        val rnd = java.util.Random(23)
+        val files = LinkedHashMap<String, ByteArray>()
+        files["Game.exe"] = ByteArray(200).also(rnd::nextBytes)
+        repeat(6) { i -> files["data/pak$i.bin"] = ByteArray(4096 - i * 10).also(rnd::nextBytes) }
+        val bundle = buildMockDepotPlan(depotId = 7301, appId = 7300, manifestGid = 1L, files = files, chunkSize = 1024)
+        // The smallest multi-chunk file is scheduled last: fail its final chunk once.
+        val failHex = SteamChunkCodec.hex(
+            bundle.plan.files.first { it.relPath == "data/pak5.bin" }.chunks.last().chunkIdSha1,
+        )
+        val failedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        val downloads = AtomicInteger(0)
+        val source = object : SteamDepotSource {
+            override fun resolveDepotPlan(depot: SteamDepotSpec, branchName: String) = bundle.plan
+
+            override fun downloadChunk(plan: DepotDownloadPlan, chunk: DepotChunkSpec): ByteArray {
+                val hex = SteamChunkCodec.hex(chunk.chunkIdSha1)
+                if (hex == failHex && failedOnce.compareAndSet(false, true)) throw IOException("injected")
+                downloads.incrementAndGet()
+                return bundle.chunksByHex.getValue(hex).copyOf()
+            }
+        }
+        val gameDir = tmp.newFolder("resume-game")
+        val sink = CountingSink(LocalDirectoryFileSink(gameDir))
+        val checkpoints = FileChunkCheckpointStore(tmp.newFolder("resume-ckpt"))
+        val branch = singleDepotBranch(7301, 7300, bundle)
+        val game = mockGame(7300, "Resume", branch, "Game.exe", null)
+        val taskExec = Executors.newSingleThreadExecutor()
+        val chunkExec = Executors.newFixedThreadPool(8)
+        try {
+            val downloader = SteamDepotDownloader(
+                taskExecutor = taskExec,
+                chunkExecutor = chunkExec,
+                depotSource = source,
+                checkpointStore = checkpoints,
+                maxConcurrentChunks = 4,
+            )
+            val first = RecordingListener()
+            downloader.start("t-resume", game, branch, sink, first)
+            assertTrue(first.awaitTerminal())
+            assertFalse(first.cancelled)
+            assertEquals(0, sink.openSessions.get())
+
+            val beforeResume = downloads.get()
+            val second = RecordingListener()
+            downloader.start("t-resume", game, branch, sink, second)
+            second.awaitResult()
+            val resumed = downloads.get() - beforeResume
+            val totalChunks = bundle.plan.files.sumOf { it.chunks.size }
+            assertTrue("Resume must skip finished chunks ($resumed of $totalChunks)", resumed in 1 until totalChunks)
+            for ((path, content) in files) {
+                assertArrayEquals(path, content, File(gameDir, path).readBytes())
+            }
+            assertEquals(0, sink.openSessions.get())
+        } finally {
+            taskExec.shutdownNow()
+            chunkExec.shutdownNow()
+        }
+    }
+
     // --- Helpers ---
+
+    private fun singleDepotBranch(depotId: Int, appId: Int, bundle: MockDepotBundle) = SteamBranchSpec(
+        name = "public",
+        buildId = "1",
+        isDefault = true,
+        depots = listOf(SteamDepotSpec(depotId, appId, bundle.plan.manifestGid, bundle.plan.totalUncompressedSize, 0L)),
+    )
+
+    /** Sink wrapper that counts renames and open write sessions and can hold staged SHA-1 checks. */
+    private class CountingSink(private val inner: DepotFileSink, private val partShaGate: CountDownLatch? = null) :
+        DepotFileSink by inner {
+        val renames = ConcurrentHashMap<String, AtomicInteger>()
+        val openSessions = AtomicInteger(0)
+
+        override fun rename(fromRel: String, toRel: String): Boolean {
+            renames.computeIfAbsent(toRel) { AtomicInteger() }.incrementAndGet()
+            return inner.rename(fromRel, toRel)
+        }
+
+        override fun openWriteSession(relPath: String): DepotWriteSession {
+            val session = inner.openWriteSession(relPath)
+            openSessions.incrementAndGet()
+            val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+            return object : DepotWriteSession {
+                override fun writeAt(offset: Long, data: ByteArray) = session.writeAt(offset, data)
+
+                override fun close() {
+                    session.close()
+                    if (closed.compareAndSet(false, true)) openSessions.decrementAndGet()
+                }
+            }
+        }
+
+        override fun computeSha1(relPath: String): ByteArray? {
+            if (relPath.endsWith(".part")) partShaGate?.await(10, TimeUnit.SECONDS)
+            return inner.computeSha1(relPath)
+        }
+    }
 
     private fun buildVzipFrame(plain: ByteArray): ByteArray {
         val options = LZMA2Options(LZMA2Options.PRESET_DEFAULT)
@@ -830,10 +1115,11 @@ class DepotCoreTest {
 
             listener.awaitResult()
             assertEquals(DepotDownloadStatus.DONE, handle.currentStatus())
+            val afterPause = listener.statuses.drop(listener.statuses.lastIndexOf(DepotDownloadStatus.PAUSED) + 1)
             assertEquals(
                 "PAUSED must not be re-emitted after resume",
-                DepotDownloadStatus.RUNNING,
-                listener.statuses.last(),
+                listOf(DepotDownloadStatus.RUNNING, DepotDownloadStatus.VERIFYING),
+                afterPause,
             )
         } finally {
             gate.countDown()
@@ -964,7 +1250,10 @@ class DepotCoreTest {
 
     private class RecordingListener : DepotDownloadListener {
         val statuses = CopyOnWriteArrayList<DepotDownloadStatus>()
+        val progress = CopyOnWriteArrayList<DepotDownloadProgress>()
         private val latch = CountDownLatch(1)
+
+        @Volatile var cancelled = false
 
         @Volatile private var result: DepotDownloadResult? = null
 
@@ -972,6 +1261,10 @@ class DepotCoreTest {
 
         override fun onStatus(status: DepotDownloadStatus) {
             statuses += status
+        }
+
+        override fun onProgress(progress: DepotDownloadProgress) {
+            this.progress += progress
         }
 
         override fun onComplete(result: DepotDownloadResult) {
@@ -985,8 +1278,11 @@ class DepotCoreTest {
         }
 
         override fun onCancelled() {
+            cancelled = true
             latch.countDown()
         }
+
+        fun awaitTerminal(): Boolean = latch.await(15, TimeUnit.SECONDS)
 
         fun awaitResult(): DepotDownloadResult {
             assertTrue("Timed out waiting for download completion", latch.await(15, TimeUnit.SECONDS))

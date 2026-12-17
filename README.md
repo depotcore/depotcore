@@ -31,7 +31,7 @@ Dependencies strictly flow in one direction:
 - **Clean Core Isolation (`:depotcore-core`)**:
   - Runtime dependencies are strictly `org.tukaani:xz` + `com.github.luben:zstd-jni@aar` — no `javasteam`, no `io.ktor`, no `protobuf`, no `AndroidKeyStore`, no UI, no Amphora plugin API.
   - Enforced in CI by [`tools/check-architecture.sh`](tools/check-architecture.sh).
-  - Case-insensitive multi-depot file merging & canonical directory casing, explicit empty manifest directory creation, single-open `FileChannel` per `.part` file, 8-way parallel small-file pipeline, async full-file SHA-1 verification + rename, mid-file chunk checkpoints, and delta updates.
+  - Case-insensitive multi-depot file merging & canonical directory casing, explicit empty manifest directory creation, single-open `FileChannel` per `.part` file, a global transfer pipeline that keeps chunk downloads saturated across file boundaries with a parallel small-file lane, async full-file SHA-1 verification + rename (reported as `VERIFYING`), mid-file chunk checkpoints, and delta updates.
 - **Steam Account Layer (`:depotcore-steam`)**:
   - `api(project(":depotcore-core"))` exposes core models and downloader types seamlessly.
   - Persistent PICS VDF cache keyed by `changeNumber`, mutually exclusive `osarch` 64-bit / 32-bit depot filtering, strict DLC entitlement filtering (`dlcappid` + `extended.listofdlc`), `depotfromapp`, `sharedinstall` skipping, localized hashed artwork.

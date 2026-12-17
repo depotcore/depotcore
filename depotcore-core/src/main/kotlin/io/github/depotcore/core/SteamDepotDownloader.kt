@@ -3,11 +3,15 @@ package io.github.depotcore.core
 import android.util.Log
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -47,8 +51,9 @@ interface DepotDownloadHandle {
  * - Explicit empty directory creation for manifest `Directory` entries.
  * - Graceful skip of unreachable depots (`ACCESS_DENIED`), including optional DLC depots and
  *   non-package leftovers such as press/QA builds, when at least one accessible depot remains.
- * - Single open [DepotWriteSession] per staged `.part` file + 8-way parallel small-file pipeline +
- *   async full-file SHA-1 verification/rename to eliminate tail-latency stalls between large files.
+ * - Global transfer pipeline: chunk downloads stay saturated across file boundaries, a dedicated
+ *   lane overlaps latency-bound small files with large transfers, and full-file SHA-1
+ *   verification/rename runs asynchronously (reported as VERIFYING once downloads finish).
  * - Periodic mid-file chunk checkpoints (`ChunkCheckpointStore`) + manifest-level delta updates.
  * - Rolling 4-second throughput calculation excluding skipped/verified bytes.
  */
@@ -60,8 +65,14 @@ class SteamDepotDownloader(
     private val verifyExecutor: ExecutorService = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "steam-verify").apply { isDaemon = true }
     },
-    private val maxConcurrentChunks: Int = 14,
+    private val maxConcurrentChunks: Int = 8,
     private val maxWritePermits: Int = Runtime.getRuntime().availableProcessors().coerceIn(4, 8),
+    /**
+     * Upper bound of concurrently processed <=1-chunk files. Effective concurrency is also capped by the
+     * spare threads of [chunkExecutor] beyond the chunk and prepare lanes when it is a [ThreadPoolExecutor],
+     * so size that pool to roughly `maxConcurrentChunks + MAX_PREPARES_AHEAD + maxConcurrentSmallFiles` threads.
+     */
+    private val maxConcurrentSmallFiles: Int = DEFAULT_CONCURRENT_SMALL_FILES,
 ) {
     private val writeSemaphore = Semaphore(maxWritePermits.coerceAtLeast(1))
 
@@ -124,6 +135,8 @@ class SteamDepotDownloader(
         private val bytesDoneCounter = AtomicLong(0L)
         private val downloadedBytesCounter = AtomicLong(0L)
         private val filesDoneCounter = AtomicInteger(0)
+        private val unsavedChunks = AtomicInteger(0)
+        private val lastChunkSaveMs = AtomicLong(0L)
         private val lastProgressEmitMs = AtomicLong(0L)
         private val speedLock = Any()
         private val speedSamples = ArrayDeque<Pair<Long, Long>>()
@@ -335,83 +348,28 @@ class SteamDepotDownloader(
                     emitProgress(force = false)
                 }
 
+                unsavedChunks.set(0)
+                lastChunkSaveMs.set(System.currentTimeMillis())
                 if (maxConcurrentChunks <= 1) {
                     for ((plan, filePlan) in regularFiles) {
                         checkpoint()
-                        processFile(
+                        processFileSerially(
                             plan = plan,
                             filePlan = filePlan,
                             completedChunksMap = completedChunksMap,
                             existingFilesLower = existingFilesLower,
-                            verifyQueue = null,
                             onMaterialized = ::recordMaterialized,
                         )
                     }
                 } else {
-                    // Schedule multi-chunk large files FIRST (largest -> smallest) so concurrent
-                    // 1 MiB chunk transfers saturate bandwidth immediately instead of stalling on
-                    // hundreds of tiny metadata/config files up front.
-                    val (smallFilesRaw, multiChunkRaw) = regularFiles.partition { it.second.chunks.size <= 1 }
-                    val multiChunkFiles = multiChunkRaw.sortedByDescending { it.second.totalSize }
-                    val smallFiles = smallFilesRaw.sortedByDescending { it.second.totalSize }
-
-                    val pendingVerifies = ArrayDeque<Future<Unit>>()
-                    try {
-                        for ((plan, filePlan) in multiChunkFiles) {
-                            checkpoint()
-                            while (pendingVerifies.size >= MAX_PENDING_VERIFIES) {
-                                awaitOne(pendingVerifies.removeFirst())
-                            }
-                            processFile(
-                                plan = plan,
-                                filePlan = filePlan,
-                                completedChunksMap = completedChunksMap,
-                                existingFilesLower = existingFilesLower,
-                                verifyQueue = pendingVerifies,
-                                onMaterialized = ::recordMaterialized,
-                            )
-                        }
-
-                        if (smallFiles.isNotEmpty()) {
-                            val smallConcurrency = minOf(maxConcurrentChunks, MAX_CONCURRENT_SMALL_FILES)
-                            val inFlight = ArrayDeque<Future<Unit>>()
-                            try {
-                                for ((plan, filePlan) in smallFiles) {
-                                    checkpoint()
-                                    while (inFlight.size >= smallConcurrency) {
-                                        awaitOne(inFlight.removeFirst())
-                                    }
-                                    inFlight.addLast(
-                                        chunkExecutor.submit<Unit> {
-                                            checkpoint()
-                                            processFile(
-                                                plan = plan,
-                                                filePlan = filePlan,
-                                                completedChunksMap = completedChunksMap,
-                                                existingFilesLower = existingFilesLower,
-                                                verifyQueue = null,
-                                                onMaterialized = ::recordMaterialized,
-                                            )
-                                        },
-                                    )
-                                }
-                                while (inFlight.isNotEmpty()) {
-                                    awaitOne(inFlight.removeFirst())
-                                }
-                            } catch (e: Throwable) {
-                                cancelAndDrain(inFlight)
-                                throw e
-                            }
-                        }
-
-                        while (pendingVerifies.isNotEmpty()) {
-                            awaitOne(pendingVerifies.removeFirst())
-                        }
-                    } catch (e: Throwable) {
-                        cancelAndDrain(pendingVerifies)
-                        throw e
-                    }
+                    runTransferPipeline(
+                        regularFiles = regularFiles,
+                        completedChunksMap = completedChunksMap,
+                        existingFilesLower = existingFilesLower,
+                        onMaterialized = ::recordMaterialized,
+                    )
                 }
+                enterFinalizing()
 
                 runCatching { retrySink { sink.delete(STAGING_ROOT, recursive = true) } }
                 checkpointStore.clearChunkState(taskId)
@@ -490,80 +448,299 @@ class SteamDepotDownloader(
             }
         }
 
-        private fun processFile(
+        /**
+         * Global transfer pipeline that keeps [maxConcurrentChunks] chunk downloads in flight across
+         * file boundaries instead of draining every file before starting the next one.
+         *
+         * Three lanes share [chunkExecutor] and are coordinated from this (task) thread only:
+         * - PREPARE: up to [MAX_PREPARES_AHEAD] multi-chunk files (largest first) are skip-checked and
+         *   opened off-thread while earlier files still have chunks in flight.
+         * - CHUNK: chunks of prepared files are submitted in file order, so files complete roughly in
+         *   order and at most ~2x [maxConcurrentChunks] write sessions are open at once.
+         * - SMALL_FILE: latency-bound <=1-chunk files run in parallel from the start so they overlap
+         *   large transfers instead of forming a slow tail phase, and borrow idle chunk slots once no
+         *   chunk work is left.
+         *
+         * Each multi-chunk file is closed and handed to [verifyExecutor] for its SHA-1 + rename exactly
+         * once, after its last chunk lands.
+         */
+        private fun runTransferPipeline(
+            regularFiles: List<Pair<DepotDownloadPlan, DepotFilePlan>>,
+            completedChunksMap: MutableMap<String, MutableSet<String>>,
+            existingFilesLower: Set<String>,
+            onMaterialized: (DepotFilePlan) -> Unit,
+        ) {
+            val (smallFilesRaw, multiChunkRaw) = regularFiles.partition { it.second.chunks.size <= 1 }
+            val pendingPrepares = ArrayDeque(multiChunkRaw.sortedByDescending { it.second.totalSize })
+            val pendingSmallFiles = ArrayDeque(smallFilesRaw.sortedByDescending { it.second.totalSize })
+            val smallFileLimit = smallFileConcurrency()
+
+            val completion = ExecutorCompletionService<PipelineOutcome>(chunkExecutor)
+            val inFlight = HashSet<Future<PipelineOutcome>>()
+            val ready = ArrayDeque<FileTransfer>()
+            val openTransfers: MutableSet<FileTransfer> = ConcurrentHashMap.newKeySet()
+            val pendingVerifies = ArrayDeque<Future<Unit>>()
+            val aborted = AtomicBoolean(false)
+            var queuedChunks = 0
+            var chunksInFlight = 0
+            var preparesInFlight = 0
+            var smallFilesInFlight = 0
+
+            fun release(transfer: FileTransfer) {
+                if (openTransfers.remove(transfer)) closeTransfer(transfer)
+            }
+
+            fun submit(lane: PipelineLane, block: () -> FileTransfer?) {
+                inFlight += completion.submit(
+                    Callable {
+                        checkpoint()
+                        PipelineOutcome(lane, block())
+                    },
+                )
+            }
+
+            fun finishTransfer(transfer: FileTransfer) {
+                release(transfer)
+                pendingVerifies.addLast(
+                    verifyExecutor.submit<Unit> {
+                        finalizeMultiChunkFile(transfer, completedChunksMap, onMaterialized)
+                    },
+                )
+                reapFinished(pendingVerifies)
+                while (pendingVerifies.size > MAX_PENDING_VERIFIES) {
+                    awaitOne(pendingVerifies.removeFirst())
+                }
+            }
+
+            try {
+                while (true) {
+                    checkpoint()
+                    while (chunksInFlight < maxConcurrentChunks && ready.isNotEmpty()) {
+                        val transfer = ready.first()
+                        val chunk = transfer.remainingChunks[transfer.nextChunk++]
+                        if (transfer.nextChunk == transfer.remainingChunks.size) ready.removeFirst()
+                        transfer.outstanding++
+                        queuedChunks--
+                        chunksInFlight++
+                        submit(PipelineLane.CHUNK) {
+                            materializeChunk(transfer, chunk, completedChunksMap)
+                            transfer
+                        }
+                    }
+                    while (preparesInFlight < MAX_PREPARES_AHEAD &&
+                        queuedChunks < maxConcurrentChunks &&
+                        pendingPrepares.isNotEmpty()
+                    ) {
+                        val (plan, filePlan) = pendingPrepares.removeFirst()
+                        preparesInFlight++
+                        submit(PipelineLane.PREPARE) {
+                            prepareMultiChunkFile(
+                                plan,
+                                filePlan,
+                                completedChunksMap,
+                                existingFilesLower,
+                                onMaterialized,
+                            )
+                                ?.also { transfer ->
+                                    openTransfers += transfer
+                                    if (aborted.get()) {
+                                        release(transfer)
+                                        throw CancellationException("Transfer pipeline aborted")
+                                    }
+                                }
+                        }
+                    }
+                    // Once no chunk work is left to schedule, small files also borrow idle chunk slots.
+                    val smallFileCap = if (ready.isEmpty() && pendingPrepares.isEmpty() && preparesInFlight == 0) {
+                        smallFileLimit + maxConcurrentChunks - chunksInFlight
+                    } else {
+                        smallFileLimit
+                    }
+                    while (smallFilesInFlight < smallFileCap && pendingSmallFiles.isNotEmpty()) {
+                        val (plan, filePlan) = pendingSmallFiles.removeFirst()
+                        smallFilesInFlight++
+                        submit(PipelineLane.SMALL_FILE) {
+                            processSmallFile(plan, filePlan, existingFilesLower, onMaterialized)
+                            null
+                        }
+                    }
+                    if (inFlight.isEmpty()) break
+
+                    val done = completion.take()
+                    inFlight -= done
+                    val outcome = try {
+                        done.get()
+                    } catch (e: Throwable) {
+                        throw unwrapDepotCause(e)
+                    }
+                    when (outcome.lane) {
+                        PipelineLane.PREPARE -> {
+                            preparesInFlight--
+                            val transfer = outcome.transfer
+                            if (transfer != null) {
+                                if (transfer.remainingChunks.isEmpty()) {
+                                    finishTransfer(transfer)
+                                } else {
+                                    ready.addLast(transfer)
+                                    queuedChunks += transfer.remainingChunks.size
+                                }
+                            }
+                        }
+                        PipelineLane.CHUNK -> {
+                            chunksInFlight--
+                            val transfer = checkNotNull(outcome.transfer)
+                            transfer.outstanding--
+                            if (transfer.outstanding == 0 && transfer.nextChunk == transfer.remainingChunks.size) {
+                                finishTransfer(transfer)
+                            }
+                        }
+                        PipelineLane.SMALL_FILE -> smallFilesInFlight--
+                    }
+                    reapFinished(pendingVerifies)
+                }
+
+                // Every chunk is on disk; only full-file SHA-1 verification and renames remain.
+                enterFinalizing()
+                while (pendingVerifies.isNotEmpty()) {
+                    awaitOne(pendingVerifies.removeFirst())
+                }
+            } catch (e: Throwable) {
+                aborted.set(true)
+                cancelAndDrain(inFlight)
+                cancelAndDrain(pendingVerifies)
+                for (transfer in openTransfers.toList()) {
+                    runCatching { release(transfer) }
+                }
+                runCatching { flushChunkCheckpoint(completedChunksMap) }
+                throw e
+            }
+        }
+
+        private fun processFileSerially(
             plan: DepotDownloadPlan,
             filePlan: DepotFilePlan,
             completedChunksMap: MutableMap<String, MutableSet<String>>,
             existingFilesLower: Set<String>,
-            verifyQueue: ArrayDeque<Future<Unit>>?,
             onMaterialized: (DepotFilePlan) -> Unit,
         ) {
-            val mayExistOnDisk = filePlan.relPath.lowercase(Locale.ROOT) in existingFilesLower
+            if (filePlan.chunks.size <= 1) {
+                processSmallFile(plan, filePlan, existingFilesLower, onMaterialized)
+                return
+            }
+            val transfer = prepareMultiChunkFile(plan, filePlan, completedChunksMap, existingFilesLower, onMaterialized)
+                ?: return
+            try {
+                for (chunk in transfer.remainingChunks) {
+                    checkpoint()
+                    materializeChunk(transfer, chunk, completedChunksMap)
+                }
+            } finally {
+                closeTransfer(transfer)
+                runCatching { flushChunkCheckpoint(completedChunksMap) }
+            }
+            finalizeMultiChunkFile(transfer, completedChunksMap, onMaterialized)
+        }
+
+        private fun statIfMayExist(filePlan: DepotFilePlan, existingFilesLower: Set<String>): DepotFileStat? =
+            if (filePlan.relPath.lowercase(Locale.ROOT) in existingFilesLower) {
+                retrySink { sink.stat(filePlan.relPath) }
+            } else {
+                null
+            }
+
+        /**
+         * Materializes empty files and skips files already present with matching size and SHA-1
+         * (convergent / verify / delta). Returns true when [filePlan] needs no download.
+         */
+        private fun tryMaterializeWithoutDownload(
+            filePlan: DepotFilePlan,
+            existingStat: DepotFileStat?,
+            onMaterialized: (DepotFilePlan) -> Unit,
+        ): Boolean {
             if (filePlan.totalSize == 0L || filePlan.chunks.isEmpty()) {
-                val existing = if (mayExistOnDisk) retrySink { sink.stat(filePlan.relPath) } else null
-                if (existing == null || existing.isDir || existing.sizeBytes != 0L) {
+                if (existingStat == null || existingStat.isDir || existingStat.sizeBytes != 0L) {
                     retrySink { sink.createEmptyFile(filePlan.relPath) }
                 }
                 onMaterialized(filePlan)
-                return
+                return true
             }
-
-            // Skip files already present with matching size and SHA-1 (convergent / verify / delta).
-            val existingStat = if (mayExistOnDisk) retrySink { sink.stat(filePlan.relPath) } else null
             if (existingStat != null && !existingStat.isDir && existingStat.sizeBytes == filePlan.totalSize) {
                 val existingSha = retrySink { sink.computeSha1(filePlan.relPath) }
                 if (existingSha != null && existingSha.contentEquals(filePlan.sha1Hash)) {
                     bytesDoneCounter.addAndGet(filePlan.totalSize)
                     onMaterialized(filePlan)
-                    return
+                    return true
                 }
             }
+            return false
+        }
+
+        /** Empty or single-chunk file: verify SHA-1 in memory, write truncated .part in one step. */
+        private fun processSmallFile(
+            plan: DepotDownloadPlan,
+            filePlan: DepotFilePlan,
+            existingFilesLower: Set<String>,
+            onMaterialized: (DepotFilePlan) -> Unit,
+        ) {
+            val existingStat = statIfMayExist(filePlan, existingFilesLower)
+            if (tryMaterializeWithoutDownload(filePlan, existingStat, onMaterialized)) return
 
             val partPath = "$STAGING_ROOT/${filePlan.relPath}.part"
-
-            // Fast path for single-chunk files: verify SHA-1 in memory, write truncated .part in one step.
-            if (filePlan.chunks.size == 1) {
-                val chunk = filePlan.chunks[0]
-                checkpoint()
-                val decoded = depotSource.downloadChunk(plan, chunk) {
-                    cancelled || Thread.currentThread().isInterrupted
-                }
-                checkpoint()
-                val inMemoryShaMatches = chunk.offset == 0L &&
-                    decoded.size.toLong() == filePlan.totalSize &&
-                    (filePlan.sha1Hash.isEmpty() || SteamChunkCodec.sha1(decoded).contentEquals(filePlan.sha1Hash))
-                if (!inMemoryShaMatches && filePlan.sha1Hash.isNotEmpty()) {
-                    throw SteamException(
-                        SteamErrorCode.CORRUPT,
-                        "Single-chunk SHA-1 mismatch for ${filePlan.relPath}",
-                        retryable = true,
-                    )
-                }
-                writeSemaphore.acquire()
-                try {
-                    // Single open(O_CREAT|O_TRUNC) + write guarantees no stale trailing bytes while
-                    // cutting cross-process Binder IPC round-trips in half.
-                    retrySink { sink.writeTruncated(partPath, decoded) }
-                } finally {
-                    writeSemaphore.release()
-                }
-                val chunkBytes = chunk.uncompressedLength.toLong()
-                bytesDoneCounter.addAndGet(chunkBytes)
-                downloadedBytesCounter.addAndGet(chunkBytes)
-                emitProgress(force = false)
-
-                val renamed = retrySink { sink.rename(partPath, filePlan.relPath) }
-                if (!renamed) {
-                    throw SteamException(
-                        SteamErrorCode.IO,
-                        "Failed to rename $partPath -> ${filePlan.relPath}",
-                        retryable = true,
-                    )
-                }
-                onMaterialized(filePlan)
-                return
+            val chunk = filePlan.chunks.single()
+            checkpoint()
+            val decoded = depotSource.downloadChunk(plan, chunk) {
+                cancelled || Thread.currentThread().isInterrupted
             }
+            checkpoint()
+            val inMemoryShaMatches = chunk.offset == 0L &&
+                decoded.size.toLong() == filePlan.totalSize &&
+                (filePlan.sha1Hash.isEmpty() || SteamChunkCodec.sha1(decoded).contentEquals(filePlan.sha1Hash))
+            if (!inMemoryShaMatches && filePlan.sha1Hash.isNotEmpty()) {
+                throw SteamException(
+                    SteamErrorCode.CORRUPT,
+                    "Single-chunk SHA-1 mismatch for ${filePlan.relPath}",
+                    retryable = true,
+                )
+            }
+            writeSemaphore.acquire()
+            try {
+                // Single open(O_CREAT|O_TRUNC) + write guarantees no stale trailing bytes while
+                // cutting cross-process Binder IPC round-trips in half.
+                retrySink { sink.writeTruncated(partPath, decoded) }
+            } finally {
+                writeSemaphore.release()
+            }
+            val chunkBytes = chunk.uncompressedLength.toLong()
+            bytesDoneCounter.addAndGet(chunkBytes)
+            downloadedBytesCounter.addAndGet(chunkBytes)
+            emitProgress(force = false)
 
+            val renamed = retrySink { sink.rename(partPath, filePlan.relPath) }
+            if (!renamed) {
+                throw SteamException(
+                    SteamErrorCode.IO,
+                    "Failed to rename $partPath -> ${filePlan.relPath}",
+                    retryable = true,
+                )
+            }
+            onMaterialized(filePlan)
+        }
+
+        /**
+         * Resolves resumable chunk state for a multi-chunk file and opens its staged `.part` write
+         * session. Returns null when the file was materialized without any download.
+         */
+        private fun prepareMultiChunkFile(
+            plan: DepotDownloadPlan,
+            filePlan: DepotFilePlan,
+            completedChunksMap: MutableMap<String, MutableSet<String>>,
+            existingFilesLower: Set<String>,
+            onMaterialized: (DepotFilePlan) -> Unit,
+        ): FileTransfer? {
+            val existingStat = statIfMayExist(filePlan, existingFilesLower)
+            if (tryMaterializeWithoutDownload(filePlan, existingStat, onMaterialized)) return null
+
+            val partPath = "$STAGING_ROOT/${filePlan.relPath}.part"
             val doneChunks = synchronized(completedChunksMap) {
                 completedChunksMap.getOrPut(filePlan.relPath) { LinkedHashSet() }
             }
@@ -589,129 +766,124 @@ class SteamDepotDownloader(
                 }
             }
             if (remainingChunks.size < filePlan.chunks.size) emitProgress(force = false)
-
-            if (remainingChunks.isNotEmpty()) {
-                val unsavedChunks = AtomicInteger(0)
-                val lastSaveMs = AtomicLong(System.currentTimeMillis())
-
-                fun markChunkComplete(chunk: DepotChunkSpec, downloaded: Boolean) {
-                    val chunkKey = chunkDoneKey(chunk)
-                    synchronized(completedChunksMap) {
-                        doneChunks += chunkKey
-                        val count = unsavedChunks.incrementAndGet()
-                        val now = System.currentTimeMillis()
-                        if (count >= CHUNK_CHECKPOINT_INTERVAL || now - lastSaveMs.get() >= CHUNK_CHECKPOINT_MS) {
-                            checkpointStore.saveCompletedChunks(taskId, completedChunksMap)
-                            unsavedChunks.set(0)
-                            lastSaveMs.set(now)
-                        }
-                    }
-                    val chunkBytes = chunk.uncompressedLength.toLong()
-                    bytesDoneCounter.addAndGet(chunkBytes)
-                    if (downloaded) downloadedBytesCounter.addAndGet(chunkBytes)
-                    emitProgress(force = false)
-                }
-
-                val writeSession = retrySink { sink.openWriteSession(partPath) }
-                val existingSize = if (existingStat != null && !existingStat.isDir) existingStat.sizeBytes else 0L
-                val readSession = if (existingSize > 0L) {
-                    runCatching { retrySink { sink.openReadSession(filePlan.relPath) } }.getOrNull()
-                } else {
-                    null
-                }
-                try {
-                    fun materializeChunk(chunk: DepotChunkSpec) {
-                        val reused = readSession != null &&
-                            tryReuseExistingChunk(readSession, existingSize, writeSession, chunk)
-                        if (reused) {
-                            markChunkComplete(chunk, downloaded = false)
-                        } else {
-                            downloadAndWriteChunk(plan, writeSession, chunk)
-                            markChunkComplete(chunk, downloaded = true)
-                        }
-                    }
-
-                    if (remainingChunks.size <= 1 || maxConcurrentChunks <= 1) {
-                        for (chunk in remainingChunks) {
-                            checkpoint()
-                            materializeChunk(chunk)
-                        }
-                    } else {
-                        val inFlight = ArrayDeque<Future<Unit>>()
-                        var firstError: Throwable? = null
-                        try {
-                            for (chunk in remainingChunks) {
-                                checkpoint()
-                                if (firstError != null) break
-                                while (inFlight.size >= maxConcurrentChunks) {
-                                    awaitOne(inFlight.removeFirst())
-                                }
-                                inFlight.addLast(
-                                    chunkExecutor.submit<Unit> {
-                                        checkpoint()
-                                        materializeChunk(chunk)
-                                    },
-                                )
-                            }
-                            while (inFlight.isNotEmpty()) {
-                                awaitOne(inFlight.removeFirst())
-                            }
-                        } catch (e: Throwable) {
-                            firstError = e
-                            cancelAndDrain(inFlight)
-                            throw e
-                        }
-                    }
-                } finally {
-                    runCatching { readSession?.close() }
-                    runCatching { writeSession.close() }
-                    if (unsavedChunks.get() > 0) {
-                        synchronized(completedChunksMap) {
-                            runCatching { checkpointStore.saveCompletedChunks(taskId, completedChunksMap) }
-                            unsavedChunks.set(0)
-                        }
-                    }
-                }
+            if (remainingChunks.isEmpty()) {
+                return FileTransfer(plan, filePlan, partPath, doneChunks, remainingChunks, null, null, 0L)
             }
 
-            fun finalizeMultiChunkFile() {
-                checkpoint()
-                if (filePlan.sha1Hash.isNotEmpty()) {
-                    val stagedSha = retrySink { sink.computeSha1(partPath) }
-                    if (stagedSha == null || !stagedSha.contentEquals(filePlan.sha1Hash)) {
-                        retrySink { sink.delete(partPath, recursive = false) }
-                        synchronized(completedChunksMap) {
-                            doneChunks.clear()
-                            checkpointStore.saveCompletedChunks(taskId, completedChunksMap)
-                        }
-                        throw SteamException(
-                            SteamErrorCode.CORRUPT,
-                            "Full-file SHA-1 mismatch for ${filePlan.relPath}",
-                            retryable = true,
-                        )
-                    }
-                }
+            val writeSession = retrySink { sink.openWriteSession(partPath) }
+            val existingSize = if (existingStat != null && !existingStat.isDir) existingStat.sizeBytes else 0L
+            val readSession = if (existingSize > 0L) {
+                runCatching { retrySink { sink.openReadSession(filePlan.relPath) } }.getOrNull()
+            } else {
+                null
+            }
+            return FileTransfer(
+                plan,
+                filePlan,
+                partPath,
+                doneChunks,
+                remainingChunks,
+                writeSession,
+                readSession,
+                existingSize,
+            )
+        }
 
-                val renamed = retrySink { sink.rename(partPath, filePlan.relPath) }
-                if (!renamed) {
+        private fun materializeChunk(
+            transfer: FileTransfer,
+            chunk: DepotChunkSpec,
+            completedChunksMap: MutableMap<String, MutableSet<String>>,
+        ) {
+            val writeSession = checkNotNull(transfer.writeSession)
+            val readSession = transfer.readSession
+            val reused = readSession != null &&
+                tryReuseExistingChunk(readSession, transfer.existingSize, writeSession, chunk)
+            if (!reused) downloadAndWriteChunk(transfer.plan, writeSession, chunk)
+
+            synchronized(completedChunksMap) {
+                transfer.doneChunks += chunkDoneKey(chunk)
+                val count = unsavedChunks.incrementAndGet()
+                val now = System.currentTimeMillis()
+                if (count >= CHUNK_CHECKPOINT_INTERVAL || now - lastChunkSaveMs.get() >= CHUNK_CHECKPOINT_MS) {
+                    checkpointStore.saveCompletedChunks(taskId, completedChunksMap)
+                    unsavedChunks.set(0)
+                    lastChunkSaveMs.set(now)
+                }
+            }
+            val chunkBytes = chunk.uncompressedLength.toLong()
+            bytesDoneCounter.addAndGet(chunkBytes)
+            if (!reused) downloadedBytesCounter.addAndGet(chunkBytes)
+            emitProgress(force = false)
+        }
+
+        private fun closeTransfer(transfer: FileTransfer) {
+            runCatching { transfer.readSession?.close() }
+            runCatching { transfer.writeSession?.close() }
+        }
+
+        private fun flushChunkCheckpoint(completedChunksMap: MutableMap<String, MutableSet<String>>) {
+            synchronized(completedChunksMap) {
+                if (unsavedChunks.get() > 0) {
+                    checkpointStore.saveCompletedChunks(taskId, completedChunksMap)
+                    unsavedChunks.set(0)
+                    lastChunkSaveMs.set(System.currentTimeMillis())
+                }
+            }
+        }
+
+        private fun finalizeMultiChunkFile(
+            transfer: FileTransfer,
+            completedChunksMap: MutableMap<String, MutableSet<String>>,
+            onMaterialized: (DepotFilePlan) -> Unit,
+        ) {
+            val filePlan = transfer.filePlan
+            val partPath = transfer.partPath
+            checkpoint()
+            if (filePlan.sha1Hash.isNotEmpty()) {
+                val stagedSha = retrySink { sink.computeSha1(partPath) }
+                if (stagedSha == null || !stagedSha.contentEquals(filePlan.sha1Hash)) {
+                    retrySink { sink.delete(partPath, recursive = false) }
+                    synchronized(completedChunksMap) {
+                        transfer.doneChunks.clear()
+                        checkpointStore.saveCompletedChunks(taskId, completedChunksMap)
+                        unsavedChunks.set(0)
+                    }
                     throw SteamException(
-                        SteamErrorCode.IO,
-                        "Failed to rename $partPath -> ${filePlan.relPath}",
+                        SteamErrorCode.CORRUPT,
+                        "Full-file SHA-1 mismatch for ${filePlan.relPath}",
                         retryable = true,
                     )
                 }
-                synchronized(completedChunksMap) {
-                    completedChunksMap.remove(filePlan.relPath)
-                    checkpointStore.saveCompletedChunks(taskId, completedChunksMap)
-                }
-                onMaterialized(filePlan)
             }
 
-            if (verifyQueue != null) {
-                verifyQueue.addLast(verifyExecutor.submit<Unit> { finalizeMultiChunkFile() })
-            } else {
-                finalizeMultiChunkFile()
+            val renamed = retrySink { sink.rename(partPath, filePlan.relPath) }
+            if (!renamed) {
+                throw SteamException(
+                    SteamErrorCode.IO,
+                    "Failed to rename $partPath -> ${filePlan.relPath}",
+                    retryable = true,
+                )
             }
+            // A stale entry left by a crash before the next periodic save is harmless: the renamed file
+            // passes the SHA-1 skip check and a missing .part resets its chunk state on resume.
+            synchronized(completedChunksMap) {
+                if (completedChunksMap.remove(filePlan.relPath) != null) unsavedChunks.incrementAndGet()
+            }
+            onMaterialized(filePlan)
+        }
+
+        /** Switches the base phase to VERIFYING once downloads are done but finalization still runs. */
+        private fun enterFinalizing() {
+            if (baseStatus == DepotDownloadStatus.VERIFYING) return
+            setBaseStatus(DepotDownloadStatus.VERIFYING)
+            emitProgress(force = true)
+        }
+
+        private fun smallFileConcurrency(): Int {
+            val spareThreads = (chunkExecutor as? ThreadPoolExecutor)?.let {
+                it.maximumPoolSize.toLong() - maxConcurrentChunks - MAX_PREPARES_AHEAD
+            }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: Int.MAX_VALUE
+            return minOf(maxConcurrentSmallFiles, spareThreads).coerceAtLeast(MIN_CONCURRENT_SMALL_FILES)
         }
 
         private fun tryReuseExistingChunk(
@@ -811,7 +983,7 @@ class SteamDepotDownloader(
             }
         }
 
-        private fun cancelAndDrain(futures: Iterable<Future<Unit>>) {
+        private fun cancelAndDrain(futures: Iterable<Future<*>>) {
             futures.forEach { it.cancel(true) }
             // Drain cancelled workers before finally closes writeSession/readSession so no worker
             // writes to a closed descriptor; workers honor isCancelled and exit promptly.
@@ -825,6 +997,18 @@ class SteamDepotDownloader(
                 f.get()
             } catch (e: Throwable) {
                 throw unwrapDepotCause(e)
+            }
+        }
+
+        /** Removes completed futures without blocking, rethrowing the first failure. */
+        private fun reapFinished(futures: ArrayDeque<Future<Unit>>) {
+            val it = futures.iterator()
+            while (it.hasNext()) {
+                val f = it.next()
+                if (f.isDone) {
+                    it.remove()
+                    awaitOne(f)
+                }
             }
         }
 
@@ -1017,6 +1201,25 @@ class SteamDepotDownloader(
         }
     }
 
+    private enum class PipelineLane { PREPARE, CHUNK, SMALL_FILE }
+
+    private class PipelineOutcome(val lane: PipelineLane, val transfer: FileTransfer?)
+
+    /** Staged multi-chunk file shared by its chunk workers; scheduling fields are coordinator-only. */
+    private class FileTransfer(
+        val plan: DepotDownloadPlan,
+        val filePlan: DepotFilePlan,
+        val partPath: String,
+        val doneChunks: MutableSet<String>,
+        val remainingChunks: List<DepotChunkSpec>,
+        val writeSession: DepotWriteSession?,
+        val readSession: DepotReadSession?,
+        val existingSize: Long,
+    ) {
+        var nextChunk = 0
+        var outstanding = 0
+    }
+
     internal data class MergedDepotTree(
         val regularFiles: List<Pair<DepotDownloadPlan, DepotFilePlan>>,
         val directories: Set<String>,
@@ -1026,8 +1229,10 @@ class SteamDepotDownloader(
         private const val TAG = "SteamDepotDownloader"
         const val STAGING_ROOT = ".depotcore-staging"
         private val EXCLUDE_PREFIXES = setOf(STAGING_ROOT, ".amphora-")
-        private const val MAX_CONCURRENT_SMALL_FILES = 16
-        private const val MAX_PENDING_VERIFIES = 2
+        private const val DEFAULT_CONCURRENT_SMALL_FILES = 8
+        private const val MIN_CONCURRENT_SMALL_FILES = 2
+        private const val MAX_PREPARES_AHEAD = 2
+        private const val MAX_PENDING_VERIFIES = 64
         private const val CHUNK_CHECKPOINT_INTERVAL = 24
         private const val CHUNK_CHECKPOINT_MS = 4_000L
 
