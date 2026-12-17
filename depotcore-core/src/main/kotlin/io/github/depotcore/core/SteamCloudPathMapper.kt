@@ -43,8 +43,10 @@ class SteamCloudPathMapper(
      */
     private val remoteStorageBrokerDir: String? = null,
 ) {
-    private val steam3AccountId: Long =
-        if (steamId64 > INDIVIDUAL_STEAM_ID64_BASE) steamId64 - INDIVIDUAL_STEAM_ID64_BASE else 0L
+    private val steam3AccountId: Long = steam3AccountId(steamId64)
+
+    /** Normalizes [cloudPath] into a canonical comparison key using this mapper's [steamId64]. */
+    fun normalizeKey(cloudPath: String): String = normalizeKey(cloudPath, steamId64)
 
     /** All local scan rules (Auto-Cloud `ufs.savefiles` + `ISteamRemoteStorage` when active). */
     val scanRules: List<ResolvedCloudScanRule> by lazy { buildScanRules() }
@@ -186,19 +188,25 @@ class SteamCloudPathMapper(
         return out
     }
 
-    private fun expandPlaceholders(input: String): String {
-        var result = input
-        if (steamId64 > 0L) {
-            result = result.replace("{64BitSteamID}", steamId64.toString(), ignoreCase = true)
-        }
-        if (steam3AccountId > 0L) {
-            result = result.replace("{Steam3AccountID}", steam3AccountId.toString(), ignoreCase = true)
-        }
-        return result
-    }
+    private fun expandPlaceholders(input: String): String = expandPlaceholders(input, steamId64)
 
     companion object {
         private const val INDIVIDUAL_STEAM_ID64_BASE = 76561197960265728L
+
+        internal fun steam3AccountId(steamId64: Long): Long =
+            if (steamId64 > INDIVIDUAL_STEAM_ID64_BASE) steamId64 - INDIVIDUAL_STEAM_ID64_BASE else 0L
+
+        internal fun expandPlaceholders(input: String, steamId64: Long): String {
+            var result = input
+            if (steamId64 > 0L) {
+                result = result.replace("{64BitSteamID}", steamId64.toString(), ignoreCase = true)
+            }
+            val steam3 = steam3AccountId(steamId64)
+            if (steam3 > 0L) {
+                result = result.replace("{Steam3AccountID}", steam3.toString(), ignoreCase = true)
+            }
+            return result
+        }
 
         /** Returns lowercased filename stem (before the last dot, or the whole name if no dot). */
         fun fileStemLower(fileName: String): String {
@@ -232,9 +240,28 @@ class SteamCloudPathMapper(
             }
         }
 
-        /** Normalizes a cloud path for case-insensitive map keys. */
-        fun normalizeKey(cloudPath: String): String =
-            cloudPath.replace('\\', '/').replace(Regex("^(%[^%]+%)/+"), "$1").lowercase(Locale.ROOT)
+        /**
+         * Normalizes a cloud path for case-insensitive map keys, canonicalizing known root token
+         * aliases (`%MyDocuments%` -> `%winmydocuments%`, `%WinAppDataLLocalLow%` ->
+         * `%winappdatalocallow%`, etc.), expanding `{64BitSteamID}` / `{Steam3AccountID}` when
+         * [steamId64] is supplied, and normalizing path separators/segments.
+         */
+        fun normalizeKey(cloudPath: String, steamId64: Long = 0L): String {
+            val raw = cloudPath.replace('\\', '/').trim()
+            if (raw.startsWith('%')) {
+                val end = raw.indexOf('%', startIndex = 1)
+                if (end > 1) {
+                    val rootToken = raw.substring(1, end)
+                    val canonicalRoot = canonicalSteamRootToken(rootToken) ?: rootToken
+                    val expandedRest = expandPlaceholders(raw.substring(end + 1), steamId64)
+                    val normalizedRest = sanitizeRelativeSegments(expandedRest) ?: expandedRest.trimStart('/')
+                    return "%${canonicalRoot.lowercase(Locale.ROOT)}%${normalizedRest.lowercase(Locale.ROOT)}"
+                }
+            }
+            val expanded = expandPlaceholders(raw, steamId64)
+            val normalized = sanitizeRelativeSegments(expanded) ?: expanded.trim('/')
+            return normalized.lowercase(Locale.ROOT)
+        }
 
         internal fun mapSteamRootToBrokerRoot(steamRoot: String): String? = when (steamRoot.lowercase(Locale.ROOT)) {
             "winmydocuments", "mydocuments" -> "documents"

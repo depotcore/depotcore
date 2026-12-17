@@ -48,6 +48,29 @@ class SteamCloudClientTest {
         assertEquals(1, loaded.entries.size)
         // Different SteamID64 must NOT read another account's baseline.
         assertEquals(null, store.load(76561197960287930L, 1366540))
+
+        // Alias root and {64BitSteamID} persisted in cloudPath are keyed canonically with expanded SteamID on load.
+        val aliasState = CloudSyncState(
+            appId = 1366541,
+            steamId64 = 76561199102709678L,
+            lastChangeNumber = 5L,
+            pendingUpload = false,
+            entries = mapOf(
+                "raw" to CloudTrackedEntry(
+                    cloudPath = "%WinAppDataLLocalLow%Studio/{64BitSteamID}/save.sav",
+                    brokerRelPath = "appdata_locallow/Studio/76561199102709678/save.sav",
+                    sha1Hex = "b".repeat(40),
+                    size = 512L,
+                    mtimeMs = 1_700_000_000_000L,
+                    remoteTimestampSec = 1_700_000_000L,
+                ),
+            ),
+        )
+        store.save(aliasState)
+        val loadedAlias = store.load(76561199102709678L, 1366541)!!
+        assertTrue(
+            "%winappdatalocallow%studio/76561199102709678/save.sav" in loadedAlias.entries,
+        )
     }
 
     @Test

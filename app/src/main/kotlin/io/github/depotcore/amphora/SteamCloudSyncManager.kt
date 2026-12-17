@@ -245,7 +245,7 @@ internal class SteamCloudSyncManager(
 
             CloudPlanStatus.UP_TO_DATE -> {
                 if (plan.establishBaselineOnly) {
-                    saveBaseline(creds.steamId64, appId, remote.currentChangeNumber, localFiles, remote)
+                    saveBaseline(creds.steamId64, appId, remote.currentChangeNumber, localFiles, remote, mapper)
                 }
                 return SyncResult().apply {
                     status = SyncStatus.UP_TO_DATE
@@ -314,6 +314,7 @@ internal class SteamCloudSyncManager(
                 val totalDlFiles = plan.downloads.size
                 val totalDlBytes = plan.downloads.sumOf { it.remote.rawSize }
                 var doneDlBytes = 0L
+                val downloadedBrokerPathsLower = HashSet<String>(plan.downloads.size)
                 for (op in plan.downloads) {
                     if (isCancelled()) throw CloudSyncCancelledException()
                     reportProgress(
@@ -332,6 +333,8 @@ internal class SteamCloudSyncManager(
                         isCancelled = isCancelled,
                     )
                     access.writeAtomically(op.brokerRelPath, raw)
+                    downloadedBrokerPathsLower +=
+                        op.brokerRelPath.replace('\\', '/').trim('/').lowercase(Locale.ROOT)
                     if (remoteStorageDir != null &&
                         prefs.mode == SteamRuntimeMode.ONLINE_DOCKHOST &&
                         op.brokerRelPath.startsWith("$remoteStorageDir/", ignoreCase = true)
@@ -352,6 +355,11 @@ internal class SteamCloudSyncManager(
                 }
                 for (delRel in plan.localDeletes) {
                     if (isCancelled()) throw CloudSyncCancelledException()
+                    val delNorm = delRel.replace('\\', '/').trim('/').lowercase(Locale.ROOT)
+                    if (delNorm in downloadedBrokerPathsLower) {
+                        Log.w(TAG, "Skipping local delete for freshly downloaded save: $delRel")
+                        continue
+                    }
                     if (access.delete(delRel)) {
                         deletedCount++
                         if (remoteStorageDir != null &&
@@ -431,7 +439,7 @@ internal class SteamCloudSyncManager(
             // 3. Persist updated baseline cleanly.
             reportProgress(SyncPhase.COMMITTING, 0, 0, bytesTransferred, bytesTransferred, null)
             val refreshedLocal = scanLocalFiles(access, mapper) { false }
-            saveBaseline(creds.steamId64, appId, finalChangeNumber, refreshedLocal, remote)
+            saveBaseline(creds.steamId64, appId, finalChangeNumber, refreshedLocal, remote, mapper)
             return SyncResult().apply {
                 status = SyncStatus.SYNCED
                 downloadedFiles = downloadedCount
@@ -519,7 +527,7 @@ internal class SteamCloudSyncManager(
     ) {
         val rel = entry.relPath.orEmpty()
         val cloudPath = mapper.brokerPathToCloudPath(rel, rule) ?: return
-        val key = SteamCloudPathMapper.normalizeKey(cloudPath)
+        val key = mapper.normalizeKey(cloudPath)
         if (key in out) return
         val (sha1, size) = access.hashAndSize(rel)
         out[key] = CloudLocalFile(
@@ -542,13 +550,19 @@ internal class SteamCloudSyncManager(
         changeNumber: Long,
         localFiles: List<CloudLocalFile>,
         remote: io.github.depotcore.core.CloudRemoteChangelist,
+        mapper: SteamCloudPathMapper,
     ) {
-        val remoteTsByKey = remote.files.associate {
-            SteamCloudPathMapper.normalizeKey(it.cloudPath) to it.timestampSec
+        val remoteTsByKey = HashMap<String, Long>(remote.files.size)
+        for (rf in remote.files) {
+            val k = mapper.normalizeKey(rf.cloudPath)
+            val prev = remoteTsByKey[k]
+            if (prev == null || rf.timestampSec > prev) {
+                remoteTsByKey[k] = rf.timestampSec
+            }
         }
         val entries = LinkedHashMap<String, CloudTrackedEntry>(localFiles.size)
         for (lf in localFiles) {
-            val key = SteamCloudPathMapper.normalizeKey(lf.cloudPath)
+            val key = mapper.normalizeKey(lf.cloudPath)
             entries[key] = CloudTrackedEntry(
                 cloudPath = lf.cloudPath,
                 brokerRelPath = lf.brokerRelPath,

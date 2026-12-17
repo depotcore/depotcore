@@ -398,4 +398,123 @@ class SteamCloudSyncTest {
         assertFalse(m.isSiblingOf("stray.tga", stems, rule))
         assertFalse(m.isSiblingOf("autosave.png", stems, rule))
     }
+
+    @Test
+    fun `normalizeKey canonicalizes root aliases, SteamID placeholders, and path segments`() {
+        val m = mapper()
+        // Root aliases collapse to the same key as canonical roots.
+        assertEquals(m.normalizeKey("%WinMyDocuments%MyGame/save.dat"), m.normalizeKey("%MyDocuments%MyGame/save.dat"))
+        assertEquals(
+            m.normalizeKey("%WinAppDataLocalLow%Studio/save.sav"),
+            m.normalizeKey("%WinAppDataLLocalLow%Studio/save.sav"),
+        )
+        assertEquals(
+            m.normalizeKey("%WinAppDataLocalLow%Studio/save.sav"),
+            m.normalizeKey("%AppDataLocalLow%/Studio//./save.sav"),
+        )
+        assertEquals(m.normalizeKey("%WinAppDataLocal%a/b"), m.normalizeKey("%AppDataLocal%a\\b"))
+        assertEquals(m.normalizeKey("%WinAppDataRoaming%a/b"), m.normalizeKey("%AppDataRoaming%a/b"))
+        assertEquals(m.normalizeKey("%WinSavedGames%a/b"), m.normalizeKey("%SavedGames%a/b"))
+        assertEquals(m.normalizeKey("%WinPublicDocuments%a/b"), m.normalizeKey("%PublicDocuments%a/b"))
+        assertEquals(m.normalizeKey("sub/profile.bin"), m.normalizeKey("/sub//./profile.bin"))
+
+        // SteamID64 / Steam3AccountID placeholders match expanded numeric local paths regardless of case.
+        assertEquals(
+            m.normalizeKey("%WinAppDataLocalLow%Studio/$steamId64/Saves/slot1.sav"),
+            m.normalizeKey("%WinAppDataLocalLow%Studio/{64BitSteamID}/Saves/slot1.sav"),
+        )
+        assertEquals(
+            m.normalizeKey("%WinAppDataLocalLow%Studio/$steamId64/Saves/slot1.sav"),
+            m.normalizeKey("%WinAppDataLLocalLow%Studio/{64bitsteamid}/Saves/slot1.sav"),
+        )
+        assertEquals(
+            m.normalizeKey("%WinMyDocuments%MyGame/$steam3/save.dat"),
+            m.normalizeKey("%MyDocuments%MyGame/{Steam3AccountID}/save.dat"),
+        )
+    }
+
+    @Test
+    fun `alias root and SteamID placeholder never schedule simultaneous download and local delete`() {
+        val m = mapper()
+        val shaV1 = "1111111111111111111111111111111111111111"
+        val shaV2 = "2222222222222222222222222222222222222222"
+        val remoteAlias = "%MyDocuments%MyGame/save.dat"
+        val localCanonical = "%WinMyDocuments%MyGame/save.dat"
+        val remotePlaceholder = "%WinAppDataLLocalLow%Studio/{64BitSteamID}/Saves/slot1.sav"
+        val localExpanded = "%WinAppDataLocalLow%Studio/$steamId64/Saves/slot1.sav"
+
+        val localFiles = listOf(
+            CloudLocalFile(localCanonical, "documents/MyGame/save.dat", shaV1, 100, 1000_000L),
+            CloudLocalFile(localExpanded, "appdata_locallow/Studio/$steamId64/Saves/slot1.sav", shaV1, 200, 1000_000L),
+        )
+        val base = CloudSyncState(
+            appId = 100,
+            steamId64 = steamId64,
+            lastChangeNumber = 10,
+            entries = mapOf(
+                m.normalizeKey(localCanonical) to CloudTrackedEntry(
+                    localCanonical,
+                    "documents/MyGame/save.dat",
+                    shaV1,
+                    100,
+                    1000_000L,
+                    1000,
+                ),
+                m.normalizeKey(localExpanded) to CloudTrackedEntry(
+                    localExpanded,
+                    "appdata_locallow/Studio/$steamId64/Saves/slot1.sav",
+                    shaV1,
+                    200,
+                    1000_000L,
+                    1000,
+                ),
+            ),
+        )
+        val remoteSame = CloudRemoteChangelist(
+            appId = 100,
+            currentChangeNumber = 10,
+            files = listOf(
+                CloudRemoteFile(remoteAlias, shaV1, 100, 1000, CloudStoragePersistState.PERSISTED),
+                CloudRemoteFile(remotePlaceholder, shaV1, 200, 1000, CloudStoragePersistState.PERSISTED),
+            ),
+        )
+
+        // Identical files under alias/placeholder must be UP_TO_DATE (not EXECUTE or CONFLICT).
+        val upToDate = CloudSyncPlanner.plan(base, localFiles, remoteSame, m, CloudSyncDirection.DOWNLOAD)
+        assertEquals(CloudPlanStatus.UP_TO_DATE, upToDate.status)
+
+        // Remote update must download both and emit ZERO localDeletes.
+        val remoteUpdated = CloudRemoteChangelist(
+            appId = 100,
+            currentChangeNumber = 11,
+            files = listOf(
+                CloudRemoteFile(remoteAlias, shaV2, 120, 2000, CloudStoragePersistState.PERSISTED),
+                CloudRemoteFile(remotePlaceholder, shaV2, 220, 2000, CloudStoragePersistState.PERSISTED),
+            ),
+        )
+        val pullPlan = CloudSyncPlanner.plan(base, localFiles, remoteUpdated, m, CloudSyncDirection.DOWNLOAD)
+        assertEquals(CloudPlanStatus.EXECUTE, pullPlan.status)
+        assertEquals(2, pullPlan.downloads.size)
+        assertTrue("Updated alias/placeholder files must never be locally deleted", pullPlan.localDeletes.isEmpty())
+
+        // Explicit KEEP_REMOTE must also emit ZERO localDeletes.
+        val keepRemote = CloudSyncPlanner.plan(
+            base,
+            localFiles,
+            remoteUpdated,
+            m,
+            CloudSyncDirection.DOWNLOAD,
+            CloudSyncResolution.KEEP_REMOTE,
+        )
+        assertEquals(CloudPlanStatus.EXECUTE, keepRemote.status)
+        assertEquals(2, keepRemote.downloads.size)
+        assertTrue(keepRemote.localDeletes.isEmpty())
+
+        // Local edit uploaded back to Valve must reuse remote's original cloudPath spelling and emit ZERO remoteDeletes.
+        val localEdited = localFiles.map { it.copy(sha1Hex = shaV2, size = it.size + 10) }
+        val pushPlan = CloudSyncPlanner.plan(base, localEdited, remoteSame, m, CloudSyncDirection.UPLOAD)
+        assertEquals(CloudPlanStatus.EXECUTE, pushPlan.status)
+        assertEquals(setOf(remoteAlias, remotePlaceholder), pushPlan.uploads.map { it.cloudPath }.toSet())
+        assertTrue(pushPlan.remoteDeletes.isEmpty())
+    }
 }

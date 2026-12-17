@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 
 /**
  * Atomic on-disk store for per-(account, app) Steam Cloud sync baselines (`cloud-state/<steamId64>_<appId>.json`).
@@ -63,7 +64,7 @@ class SteamCloudStateStore(private val dir: File) {
             root.put("lastChangeNumber", state.lastChangeNumber)
             root.put("pendingUpload", state.pendingUpload)
             val entriesArr = JSONArray()
-            for (entry in state.entries.values.sortedBy { it.cloudPath.lowercase() }) {
+            for (entry in state.entries.values.sortedBy { it.cloudPath.lowercase(Locale.ROOT) }) {
                 entriesArr.put(
                     JSONObject().apply {
                         put("cloudPath", entry.cloudPath)
@@ -101,7 +102,7 @@ class SteamCloudStateStore(private val dir: File) {
                         mtimeMs = obj.optLong("mtimeMs", 0L).coerceAtLeast(0L),
                         remoteTimestampSec = obj.optLong("remoteTimestampSec", 0L).coerceAtLeast(0L),
                     )
-                    entries[SteamCloudPathMapper.normalizeKey(cloudPath)] = entry
+                    entries[SteamCloudPathMapper.normalizeKey(cloudPath, steamId64)] = entry
                 }
             }
             return CloudSyncState(

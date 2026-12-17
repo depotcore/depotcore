@@ -30,14 +30,17 @@ object CloudSyncPlanner {
                 unmappedRemote++
                 continue
             }
-            val key = SteamCloudPathMapper.normalizeKey(rf.cloudPath)
-            activeRemoteByKey[key] = CloudDownloadOp(remote = rf, brokerRelPath = brokerPath)
+            val key = mapper.normalizeKey(rf.cloudPath)
+            val existing = activeRemoteByKey[key]
+            if (existing == null || rf.timestampSec >= existing.remote.timestampSec) {
+                activeRemoteByKey[key] = CloudDownloadOp(remote = rf, brokerRelPath = brokerPath)
+            }
         }
 
         // 2. Index local files by normalized canonical cloudPath.
         val localByKey = LinkedHashMap<String, CloudLocalFile>()
         for (lf in localFiles) {
-            localByKey[SteamCloudPathMapper.normalizeKey(lf.cloudPath)] = lf
+            localByKey[mapper.normalizeKey(lf.cloudPath)] = lf
         }
 
         // 3. If app has no cloud files remotely, no local scan rules, and no base, it's unsupported.
@@ -92,7 +95,7 @@ object CloudSyncPlanner {
 
         // 7. Three-way comparison against persisted baseline.
         val baseEntries = base.entries.entries.associate { (k, v) ->
-            SteamCloudPathMapper.normalizeKey(k) to v
+            mapper.normalizeKey(v.cloudPath.ifBlank { k }) to v
         }
         // Guard against catastrophic cloud wipe: when a persisted baseline tracked saves
         // but local now scans completely empty (fresh prefix, reinstall, renamed EXE, or
@@ -162,9 +165,17 @@ object CloudSyncPlanner {
                 downloads += op
             }
         }
+        val remoteBrokerPathsLower =
+            remoteByKey.values.mapTo(HashSet(remoteByKey.size)) {
+                it.brokerRelPath.replace('\\', '/').trim('/').lowercase(Locale.ROOT)
+            }
         val localDeletes = ArrayList<String>()
         for ((key, local) in localByKey) {
-            if (key !in remoteByKey && mapper.matchesAnyScanRule(local.brokerRelPath)) {
+            val localBrokerLower = local.brokerRelPath.replace('\\', '/').trim('/').lowercase(Locale.ROOT)
+            if (key !in remoteByKey &&
+                localBrokerLower !in remoteBrokerPathsLower &&
+                mapper.matchesAnyScanRule(local.brokerRelPath)
+            ) {
                 localDeletes += local.brokerRelPath
             }
         }
@@ -189,7 +200,14 @@ object CloudSyncPlanner {
         for ((key, local) in localByKey) {
             val remote = remoteByKey[key]?.remote
             if (remote == null || !remote.sha1Hex.equals(local.sha1Hex, ignoreCase = true)) {
-                uploads += local
+                // Preserve Valve's existing remote cloudPath spelling (e.g. root alias or {64BitSteamID})
+                // so updates replace the existing cloud object in place instead of creating duplicates.
+                uploads +=
+                    if (remote != null && remote.cloudPath != local.cloudPath) {
+                        local.copy(cloudPath = remote.cloudPath)
+                    } else {
+                        local
+                    }
             }
         }
         val remoteDeletes = ArrayList<String>()

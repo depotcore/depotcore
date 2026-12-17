@@ -415,4 +415,89 @@ class SteamCloudSyncManagerTest {
             transport.files.keys,
         )
     }
+
+    @Test
+    fun `round-trips root alias and SteamID placeholder saves without deleting freshly downloaded files`() {
+        val steamId64 = 76561199102709678L
+        val appId = 777001
+        val vault = FakeVault(SteamCredentials("user", steamId64, "tok", personaName = "Sky"))
+        val aliasRemotePath = "%MyDocuments%TestGame/slot1.sav"
+        val placeholderRemotePath = "%WinAppDataLLocalLow%Studio/{64BitSteamID}/Saves/slot2.sav"
+        val transport = FakeCloudTransport().apply {
+            files[aliasRemotePath] = "alias-v1".toByteArray()
+            files[placeholderRemotePath] = "placeholder-v1".toByteArray()
+        }
+        val record = gameRecord(appId).copy(
+            cloudSavePaths = listOf(
+                SteamSaveFileRule(root = "WinMyDocuments", path = "TestGame", pattern = "*.sav", recursive = false),
+                SteamSaveFileRule(
+                    root = "WinAppDataLocalLow",
+                    path = "Studio/{64BitSteamID}/Saves",
+                    pattern = "*.sav",
+                    recursive = true,
+                ),
+            ),
+        )
+        val stateStore = SteamCloudStateStore(tmp.newFolder("state-alias"))
+        val fsRoot = tmp.newFolder("broker-alias")
+        val access = DirCloudSaveAccess(fsRoot)
+        val mgr = SteamCloudSyncManager(
+            vault = vault,
+            prefs = fakePrefs(SteamRuntimeMode.DIRECT),
+            transport = transport,
+            stateStore = stateStore,
+            lookupGame = { _, _ -> record },
+            clock = { 30_000L },
+        )
+
+        val dlReq = SyncRequest().apply {
+            sourceGameId = appId.toString()
+            direction = SyncDirection.DOWNLOAD
+            resolution = SyncResolution.AUTO
+            allowMetered = true
+        }
+        // Sync #1: initial download into empty local.
+        val res1 = mgr.sync(dlReq, access, { _, _, _, _, _, _ -> }, { false })
+        assertEquals(SyncStatus.SYNCED, res1.status)
+        assertEquals(2, res1.downloadedFiles)
+        assertEquals(0, res1.deletedFiles)
+        val localAlias = File(fsRoot, "documents/TestGame/slot1.sav")
+        val localPlaceholder = File(fsRoot, "appdata_locallow/Studio/$steamId64/Saves/slot2.sav")
+        assertArrayEquals("alias-v1".toByteArray(), localAlias.readBytes())
+        assertArrayEquals("placeholder-v1".toByteArray(), localPlaceholder.readBytes())
+
+        // Sync #2: immediate second DOWNLOAD with unchanged cloud must be UP_TO_DATE and keep both files!
+        val res2 = mgr.sync(dlReq, access, { _, _, _, _, _, _ -> }, { false })
+        assertEquals(SyncStatus.UP_TO_DATE, res2.status)
+        assertTrue(localAlias.isFile)
+        assertTrue(localPlaceholder.isFile)
+
+        // Sync #3: remote updates both files -> DOWNLOAD overwrites cleanly with 0 deletes!
+        transport.files[aliasRemotePath] = "alias-v2".toByteArray()
+        transport.files[placeholderRemotePath] = "placeholder-v2".toByteArray()
+        transport.changeNumber++
+        val res3 = mgr.sync(dlReq, access, { _, _, _, _, _, _ -> }, { false })
+        assertEquals(SyncStatus.SYNCED, res3.status)
+        assertEquals(2, res3.downloadedFiles)
+        assertEquals(0, res3.deletedFiles)
+        assertArrayEquals("alias-v2".toByteArray(), localAlias.readBytes())
+        assertArrayEquals("placeholder-v2".toByteArray(), localPlaceholder.readBytes())
+
+        // Sync #4: local edit -> UPLOAD updates existing Valve paths in place (no duplicate keys in cloud).
+        localAlias.writeText("alias-v3")
+        localPlaceholder.writeText("placeholder-v3")
+        val upReq = SyncRequest().apply {
+            sourceGameId = appId.toString()
+            direction = SyncDirection.UPLOAD
+            resolution = SyncResolution.AUTO
+            allowMetered = true
+        }
+        val res4 = mgr.sync(upReq, access, { _, _, _, _, _, _ -> }, { false })
+        assertEquals(SyncStatus.SYNCED, res4.status)
+        assertEquals(2, res4.uploadedFiles)
+        assertEquals(0, res4.deletedFiles)
+        assertEquals(setOf(aliasRemotePath, placeholderRemotePath), transport.files.keys)
+        assertArrayEquals("alias-v3".toByteArray(), transport.files[aliasRemotePath])
+        assertArrayEquals("placeholder-v3".toByteArray(), transport.files[placeholderRemotePath])
+    }
 }
