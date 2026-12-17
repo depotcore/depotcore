@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DepotCore mark: an isometric depot crate built from stacked chunks. A white
+     lid over two side faces, each split into two slabs, shaded light (left) and
+     mid (right) steel. Faces never overlap; every point stays inside the 33dp
+     safe radius. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,30L76.5,43L54,56L31.5,43Z" />
+    <path
+        android:fillColor="#FFD3E5F5"
+        android:pathData="M31,46L52.5,58.5V67.5L31,55ZM31,58L52.5,70.5V81L31,68.5Z" />
+    <path
+        android:fillColor="#FF94BCE0"
+        android:pathData="M55.5,58.5L77,46V55L55.5,67.5ZM55.5,70.5L77,58V68.5L55.5,81Z" />
+</vector>

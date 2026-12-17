@@ -11,14 +11,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- No launcher icon: opened by the host through handshake()'s setupIntent. -->
+    <!-- No launcher activity: opened by the host through handshake()'s setupIntent. The icon
+         only identifies this source in hosts and system settings. -->
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true">
 
         <!-- Exported by design: callers are isolated by Binder.getCallingUid(), and hosts pin this APK's cert. -->
